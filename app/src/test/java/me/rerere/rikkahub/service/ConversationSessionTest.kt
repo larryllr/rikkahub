@@ -20,6 +20,8 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.withGeneratedTitleIfUnchanged
+import me.rerere.rikkahub.data.model.withInitialTitle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -299,12 +301,45 @@ class ConversationSessionTest {
         session.flush()
         assertTrue(store.writes.isEmpty())
 
-        session.update { it.updateCurrentMessages(listOf(UIMessage.user("hello"))) }
+        val firstMessage = UIMessage.user("hello")
+        session.update {
+            it.withInitialTitle(firstMessage.parts) { "" }.updateCurrentMessages(listOf(firstMessage))
+        }
         session.flush()
         assertNull(store.writes.single().first)
+        assertEquals("hello", store.persisted?.title)
         session.update { it.copy(title = "named") }
         session.flush()
         assertEquals("hello", store.writes.last().first?.currentMessages?.single()?.toText())
+    }
+
+    @Test
+    fun `a model title cannot replace a manually confirmed initial title`() = runBlocking {
+        val id = Uuid.random()
+        val initial = Conversation.ofId(id).withInitialTitle(listOf(UIMessagePart.Text("First prompt"))) { "" }
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(id, initial, this, store, {})
+        session.initialize(load = { store.persisted })
+
+        val allowCompletion = CompletableDeferred<Unit>()
+        var written = true
+        val generation = launch(start = CoroutineStart.UNDISPATCHED) {
+            allowCompletion.await()
+            written = session.updateMetadata(
+                transform = { it.withGeneratedTitleIfUnchanged(initial, "Generated title") },
+                persist = { error("The late result must not write a title") },
+            )
+        }
+        session.updateMetadata(
+            transform = { it.copy(provisionalTitle = false) },
+            persist = { store.persisted = it },
+        )
+        allowCompletion.complete(Unit)
+        generation.join()
+
+        assertFalse(written)
+        assertEquals("First prompt", session.state.value.title)
+        assertEquals("First prompt", store.persisted?.title)
     }
 
     @Test

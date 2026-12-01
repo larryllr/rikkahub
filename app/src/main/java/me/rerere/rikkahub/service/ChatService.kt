@@ -64,6 +64,8 @@ import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
@@ -87,6 +89,8 @@ import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.withAssistantUpdate
+import me.rerere.rikkahub.data.model.withGeneratedTitleIfUnchanged
+import me.rerere.rikkahub.data.model.withInitialTitle
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
@@ -605,9 +609,18 @@ class ChatService internal constructor(
                 // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
                 // 不回复时留在收件箱，这一轮结束后单独开一轮
                 val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
-                session.update {
-                    it.copy(
-                        messageNodes = it.messageNodes +
+                session.update { latest ->
+                    latest.withInitialTitle(processedContent) {
+                        when {
+                            processedContent.any { it is UIMessagePart.Image } ->
+                                context.getString(R.string.chat_page_queue_image)
+                            processedContent.any {
+                                it is UIMessagePart.Document || it is UIMessagePart.Video || it is UIMessagePart.Audio
+                            } -> context.getString(R.string.chat_page_queue_file)
+                            else -> ""
+                        }
+                    }.copy(
+                        messageNodes = latest.messageNodes +
                             listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
                             UIMessage(
                                 role = MessageRole.USER,
@@ -998,22 +1011,29 @@ class ChatService internal constructor(
         withLoadedSession<Unit>(conversationId) { session ->
             val incarnation = session.incarnation
             val conversation = session.state.value
-            if (!force && conversation.title.isNotBlank()) return@withLoadedSession
+            if (!force && conversation.title.isNotBlank() && !conversation.provisionalTitle) return@withLoadedSession
 
             val settings = settingsStore.awaitLoaded()
             // 关掉自动生成后只跳过对话结束时的自动调用，手动重新生成照常执行
-            if (!force && !settings.enableAutoTitle) return@withLoadedSession
+            if (!force && (!settings.enableAutoTitle ||
+                    settings.findModelById(settings.fastModelId)?.findProvider(settings.providers) == null)
+            ) return@withLoadedSession
 
             runCatching {
                 val title = metaGenerator.generateTitle(settings, conversation)
                 // 只写标题这一列：这时可能已经在生成下一轮，不能把还没生成完的内容一起落库。
                 // 生成期间会话被删除的话不写入
                 session.updateMetadata(
-                    transform = { it.copy(title = title) },
+                    transform = { it.withGeneratedTitleIfUnchanged(conversation, title) },
                     persist = { conversationRepo.updateTitle(conversationId, title) },
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
+                if (it is CancellationException) throw it
+                if (!force) {
+                    Log.w(TAG, "Automatic conversation title unavailable: ${it.javaClass.simpleName}")
+                    return@onFailure
+                }
                 it.printStackTrace()
                 addError(
                     error = it,
@@ -1361,7 +1381,7 @@ class ChatService internal constructor(
     suspend fun updateTitle(conversationId: Uuid, title: String) {
         updateColumn(
             conversationId = conversationId,
-            transform = { it.copy(title = title) },
+            transform = { it.copy(title = title, provisionalTitle = false) },
             persist = { conversationRepo.updateTitle(conversationId, title) },
         )
     }

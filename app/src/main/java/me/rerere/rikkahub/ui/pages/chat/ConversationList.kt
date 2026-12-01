@@ -280,7 +280,7 @@ private fun ConversationItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = conversation.title.ifBlank { stringResource(id = R.string.chat_page_new_message) },
+                text = conversation.title.ifBlank { stringResource(R.string.history_page_new_conversation) },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
