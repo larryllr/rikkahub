@@ -866,7 +866,7 @@ export function splitKuanRichCitationSection(value) {
   const original = String(value || '');
   const masked = maskCode(original, false);
   const source = masked.masked;
-  const header = /(?:^|\n)[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:\*\*|__)?(?:来源|参考来源|参考资料|引用来源|sources?|references?|citations?)[：:]?(?:\*\*|__)?[：:]?[ \t]*(?:#+[ \t]*)?\r?\n(?:[ \t]*\r?\n)?/giu;
+  const header = /(?:^|\n)[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:\*\*|__)?(?:来源|参考来源|参考资料|参考链接|参考文献|引用来源|sources?|references?|citations?)[：:]?(?:\*\*|__)?[：:]?[ \t]*(?:#+[ \t]*)?\r?\n(?:[ \t]*\r?\n)?/giu;
   const entry = /^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+\[((?:\\.|[^\]\\\r\n]){1,500})\]\((?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/[^\s<>]+?))(?:[ \t]+"[^"\r\n]*")?\)[ \t]*\r?(?:\n|$)$/iu;
   const ranges = [], links = [], blocks = [];
   for (const match of source.matchAll(header)) {

@@ -174,6 +174,38 @@ const presentation = (components, anchors = [], references = []) => ({
   version: 1, source: 'chatgpt', message_id: 'message-1', revision: 1, components, anchors, references,
 });
 
+test('form selections survive the removal of reference and widget metadata', () => {
+  const form = '<box><title>Language?</title>{@body const [a,setA]=DIL.useState("Kotlin")}'
+    + '<select value={a} onChange={setA}><option>Kotlin</option><option>Java</option></select>'
+    + '<button onClick={()=>GenUI.issueNewTurn(a)}>Continue</button></box>';
+  const input = 'Background ' + wire('cite', 'turn0search1') + slot(0) + '\n\n' + form;
+  const enriched = project(input, {}, false, false, [], presentation(
+    [{ id: 'm', kind: 'map', url: 'https://example.com/map' }],
+    [{ slot_id: 'DIL0', component_id: 'm' }],
+    [{ ref_id: 'turn0search1', url: 'https://example.com/reference' }],
+  ));
+  const [shown] = enriched.groups;
+  assert.equal(shown.question, 'Language?');
+  const [clicked] = project(input, { [shown.fields[0].key]: 'Java' }).groups;
+  assert.equal(clicked.id, shown.id);
+  assert.deepEqual(clicked.buttons, [{ id: shown.buttons[0].id, label: 'Continue', prompt: 'Java' }]);
+});
+
+test('reference and footnote rows for the same target do not blank the inline link', () => {
+  const primary = { ref_id: 'turn0search1', number: 2, url: 'https://example.com/original', title: 'Original' };
+  const conflict = { ref_id: 'turn0search2', number: 4, url: 'https://example.com/conflict' };
+  const p = presentation([
+    { id: 'footnote', kind: 'sources_footnote', sources: [{ ...primary, title: 'Footnote title' }] },
+    { id: 'more', kind: 'grouped_webpages', sources: [{ url: 'https://example.com/more', title: 'More' }] },
+  ], [], [primary, conflict, { ...conflict, url: 'https://example.com/different' }]);
+  const result = project('Read ' + wire('cite', primary.ref_id) + ' and ' + wire('cite', conflict.ref_id) + '.',
+    {}, false, false, [], p);
+  assert.match(result.text, /\[\u00b2\]\(<https:\/\/example\.com\/original>\)/u);
+  assert.doesNotMatch(result.text, /conflict|different/u);
+  assert.equal(result.links.filter(item => item.url === primary.url).length, 1);
+  assert.ok(result.links.some(item => item.url === 'https://example.com/more'));
+});
+
 test('unclosed or unknown packets do not eat later prose, whitespace or boxed math', () => {
   const tail = '\n\nKeep this paragraph.\n\n    keep these spaces\n\n$$\\boxed{x^2}$$.';
   const broken = 'Before \uE200cite\uE202turn0search0';

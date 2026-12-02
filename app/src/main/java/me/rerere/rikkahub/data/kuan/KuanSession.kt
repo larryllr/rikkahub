@@ -212,12 +212,25 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
 
     private suspend fun refreshLocked(failedAccess: String? = null): StoredLogin {
         val previous = login ?: throw KuanHttpError(401)
-        if (failedAccess != null && failedAccess != previous.access) return previous
-        val refresh = previous.refresh ?: throw KuanHttpError(401)
-        val data = api.json("$KUAN_API/auth/refresh", "POST", body = buildJsonObject {
-            put("refresh_token", refresh)
-        }).asObject()
+        if (failedAccess != null && failedAccess != previous.access && previous.access != null) return previous
+        val refresh = previous.refresh ?: throw expireLocked(previous)
+        val data = try {
+            api.json("$KUAN_API/auth/refresh", "POST", body = buildJsonObject {
+                put("refresh_token", refresh)
+            }).asObject()
+        } catch (error: KuanHttpError) {
+            if (error.status == 401 && error.code in setOf("REFRESH_TOKEN_INVALID", "REFRESH_TOKEN_EXPIRED")) {
+                throw expireLocked(previous)
+            }
+            throw error
+        }
         return fromResponse(previous.ownerId, data).also(::saveLocked)
+    }
+
+    private fun expireLocked(previous: StoredLogin): KuanHttpError {
+        saveLocked(StoredLogin(previous.ownerId))
+        mutableState.value = KuanSessionState(false, epoch = mutableState.value.epoch + 1, ownerBound = true)
+        return KuanHttpError(401, "SESSION_EXPIRED")
     }
 
     private suspend fun accessLocked(): String {
@@ -305,7 +318,8 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
         body: JsonObject? = null,
         headers: Map<String, String> = emptyMap(),
         limit: Long = 4L * 1024 * 1024,
-    ): JsonElement = authorized(scope, replaySafe = method == "GET") {
+        replaySafe: Boolean = method == "GET",
+    ): JsonElement = authorized(scope, replaySafe = replaySafe) {
         api.json(path, method, it, body, headers = headers, limit = limit)
     }
 }

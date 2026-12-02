@@ -12,6 +12,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -36,18 +38,25 @@ class KuanFollowUpsTest {
     @Test
     fun rendersActualQuestionsAndSubmitsOnlyTheSelectedAnswer() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val source = "[Before](https://example.com/before)\n\n" +
+        val source = "[Before](https://example.com/before) \uE200cite\uE202turn0search1\uE201\n\n" +
             "<box><title>Language</title>{@body const [a,setA]=DIL.useState(\"Kotlin\")}" +
             "<select value={a} onChange={setA}><option value=\"Kotlin\">Kotlin</option><option value=\"Java\">Java</option></select>" +
             "<title>Target</title>{@body const [b,setB]=DIL.useState(\"Phone\")}" +
             "<select value={b} onChange={setB}><option value=\"Phone\">Phone</option><option value=\"Tablet\">Tablet</option></select>" +
             "<button onClick={()=>GenUI.issueNewTurn(a+\" / \"+b)}>Continue</button></box>\n\n" +
             "[After](https://example.com/after)"
-        val raw = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(source)))
+        val snapshot = KuanJson.parseToJsonElement("""{"version":1,"source":"chatgpt","message_id":"reply","revision":1,
+          "references":[{"ref_id":"turn0search1","url":"https://example.com/reference","title":"Reference"}]}""")
+        val id = KUAN_WEB_MESSAGE_ID to JsonPrimitive("reply")
+        val raw = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Text(source, JsonObject(mapOf(id))),
+            UIMessagePart.Text("", JsonObject(mapOf(id, KUAN_WEB_PRESENTATION to snapshot))),
+        ))
         val finished = runBlocking { finishKuanPresentation(context, raw) }
         val part = finished.parts.single() as UIMessagePart.Text
         assertTrue(part.text.contains("[Before](https://example.com/before)"))
         assertTrue(part.text.contains("[After](https://example.com/after)"))
+        assertEquals("https://example.com/reference", (finished.annotations.single() as UIMessageAnnotation.UrlCitation).url)
         assertTrue((finished.withKuanQuestionHistory().parts.single() as UIMessagePart.Text).text.contains("Language"))
 
         val sent = AtomicReference<String?>(null)
@@ -87,6 +96,23 @@ class KuanFollowUpsTest {
             assertEquals(false, input.answerFollowUp("Do not overwrite", canSend = true, sent::set))
             assertEquals("Java / Tablet", input.textContent.text.toString())
         }
+    }
+
+    @Test
+    fun storedFormKeysAreRebuiltWithoutChangingThePublishedReply() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext        val source = "Look \uE200cite\uE202turn0search0\uE201\n\n" +
+            "<box><title>Which one?</title><button onClick={()=>GenUI.issueNewTurn(\"Use A\")}>Option A</button></box>"
+        val raw = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(source)))
+        val projected = finishKuanPresentation(context, raw)
+        val part = projected.parts.single() as UIMessagePart.Text
+        val group = part.kuanFormGroups().single()
+        val oldGroups = JsonArray(listOf(JsonObject(group + ("id" to JsonPrimitive("old-offset")))))
+        val old = projected.copy(parts = listOf(part.copy(metadata = JsonObject(
+            part.metadata.orEmpty().minus("kuan:stable_forms") + ("kuan:form_groups" to oldGroups),
+        ))))
+        val reopened = finishKuanPresentation(context, old)
+        assertEquals(projected, reopened)
+        assertEquals(reopened, finishKuanPresentation(context, reopened))
     }
 
     @Test

@@ -5,13 +5,20 @@ import {
   projectKuanNativeImages,
   splitKuanRichCitationSection,
 } from './web-presentation.mjs';
+import { rewriteWebInline } from './inline-protocol.mjs';
 import { nativeProtocol } from './native-protocol.mjs';
+
+export function projectForms(source, selections = {}) {
+  if (source.length > 256 * 1024) return [];
+  // Form identities must not depend on late-arriving sources or widget data.
+  return extractKuanRichInteractions(mapKuanRichProse(source, prose => rewriteWebInline(prose)), selections);
+}
 
 export function project(source, selections = {}, streaming = false, plain = false, images = [], presentation = null) {
   const protocol = nativeProtocol(presentation, streaming, images);
   const input = plain && !presentation ? source : mapKuanRichProse(source, protocol.rewrite);
   const fullLayout = !plain && source.length <= 256 * 1024;
-  const groups = streaming || !fullLayout ? [] : extractKuanRichInteractions(input, selections);
+  const groups = streaming || !fullLayout ? [] : projectForms(source, selections);
   const { text: visible, placed } = plain
     ? { text: input, placed: new Map() }
     : projectKuanNativeImages(input, images, streaming, groups.length > 0);

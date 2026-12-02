@@ -155,6 +155,64 @@ class KuanNativeContractTest {
     }
 
     @Test
+    fun anExpiredSessionRetriesOnlyReplaySafeRequestsAndPreservesLocalOwnership() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val slot = File.createTempFile("kuan-session-contract-", ".tmp", context.cacheDir)
+        check(slot.delete() && slot.mkdirs())
+        val isolated = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir() = slot
+            override fun getApplicationContext() = this
+        }
+        val fixture = Fixture()
+        val refreshCalls = AtomicInteger()
+        val writeCalls = AtomicInteger()
+        fun reply(request: Request, status: Int, json: String) = Response.Builder().request(request)
+            .protocol(Protocol.HTTP_1_1).code(status).message("Fixture").body(json.toResponseBody()).build()
+        val api = KuanApi(KuanApi.privateClient().newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            when (request.url.encodedPath) {
+                "/api/v1/auth/refresh" -> when (refreshCalls.incrementAndGet()) {
+                    1 -> reply(request, 200, """{"code":0,"data":{"access_token":"next","refresh_token":"next-refresh"}}""")
+                    2 -> reply(request, 502, "{}")
+                    else -> reply(request, 401, """{"code":401,"reason":"REFRESH_TOKEN_INVALID"}""")
+                }
+                "/api/v1/chat/api-key" -> {
+                    writeCalls.incrementAndGet()
+                    if (request.header("Authorization") == "Bearer next") reply(request, 200, """{"code":0,"data":{}}""")
+                    else reply(request, 401, "{}")
+                }
+                "/api/v1/fixture-read" -> reply(request, 401, "{}")
+                else -> fixture.intercept(chain)
+            }
+        }.build())
+        val scope = AppScope()
+        try {
+            val session = KuanSession(isolated, scope, api)
+            session.state.first { !it.loading }
+            session.signIn("native-fixture@example.invalid", "fixture-password")
+            val owner = checkNotNull(session.state.value.profile)
+            assertEquals(401, (runCatching { session.json(owner.scope, "$KUAN_API/chat/api-key", "POST", buildJsonObject {}) }
+                .exceptionOrNull() as? KuanHttpError)?.status)
+            assertEquals(0, refreshCalls.get())
+            session.json(owner.scope, "$KUAN_API/chat/api-key", "POST", buildJsonObject {}, replaySafe = true)
+            assertEquals(1, refreshCalls.get())
+            assertEquals(3, writeCalls.get())
+            assertEquals(502, (runCatching { session.json(owner.scope, "$KUAN_API/fixture-read") }
+                .exceptionOrNull() as? KuanHttpError)?.status)
+            assertEquals(owner, session.state.value.profile)
+            assertEquals("SESSION_EXPIRED", (runCatching { session.json(owner.scope, "$KUAN_API/fixture-read") }
+                .exceptionOrNull() as? KuanHttpError)?.code)
+            assertNull(session.state.value.profile)
+            assertTrue(session.state.value.ownerBound)
+            assertTrue(runCatching { session.signIn("second@example.invalid", "fixture-password") }
+                .exceptionOrNull() is KuanProtocolError)
+        } finally {
+            scope.cancel()
+            slot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun responsesReplyUsesTheSamePresentationAsChatCompletions() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val decoder = KuanStreamDecoder(OpenAIWire(OkHttpClient()), responses = true)

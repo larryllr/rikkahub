@@ -47,7 +47,7 @@ import me.rerere.rikkahub.data.kuan.array
 import me.rerere.rikkahub.data.kuan.kuanFormGroups
 import me.rerere.rikkahub.data.kuan.kuanFormSource
 import me.rerere.rikkahub.data.kuan.obj
-import me.rerere.rikkahub.data.kuan.projectKuanPresentation
+import me.rerere.rikkahub.data.kuan.projectKuanFormGroups
 import me.rerere.rikkahub.data.kuan.string
 
 @Composable
@@ -57,7 +57,7 @@ internal fun KuanFollowUps(part: UIMessagePart.Text, onAnswer: ((String) -> Unit
     if (groups.isEmpty()) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val selections = remember(source) { mutableStateMapOf<String, JsonPrimitive>() }
+    val selections = remember(source, groups) { mutableStateMapOf<String, JsonPrimitive>() }
     var resolving by remember(source) { mutableStateOf(false) }
     var unresolved by remember(source) { mutableStateOf(false) }
     val currentAnswer by rememberUpdatedState(onAnswer)
@@ -103,7 +103,7 @@ internal fun KuanFollowUps(part: UIMessagePart.Text, onAnswer: ((String) -> Unit
                                 scope.launch {
                                     try {
                                         val prompt = if (selected.isEmpty()) button.string("prompt") else {
-                                            projectKuanPresentation(context, source, selected)?.array("groups").orEmpty()
+                                            projectKuanFormGroups(context, source, selected).orEmpty()
                                                 .filterIsInstance<JsonObject>().firstOrNull { it.string("id") == groupId }
                                                 ?.array("buttons").orEmpty().filterIsInstance<JsonObject>()
                                                 .firstOrNull { it.string("id") == actionId }?.string("prompt")

@@ -126,13 +126,14 @@ function component(value, kind, streaming) {
   return { type, status, title: label(value?.label), summary, url, images, links, chart: spec, table: data, questions };
 }
 
-function indexUnique(values, key) {
+function indexUnique(values, key, equivalent = (a, b) => JSON.stringify(a) === JSON.stringify(b)) {
   const found = new Map();
   for (const value of values) {
     const name = key(value);
     if (!name) continue;
     const old = found.get(name);
-    found.set(name, old === undefined || JSON.stringify(old) === JSON.stringify(value) ? value : null);
+    if (old === undefined) found.set(name, value);
+    else if (!old || !equivalent(old, value)) found.set(name, null);
   }
   return found;
 }
@@ -154,10 +155,15 @@ export function nativeProtocol(presentation, streaming, legacyImages = []) {
     return slot && component ? [{ slot_id: slot, component_id: component }] : [];
   }) : [];
   const slots = indexUnique(bindings, row => row.slot_id);
-  const refs = [...sources(isNative ? presentation.references : null),
-    ...rows.filter(row => ['cite', 'sources_footnote'].includes(canonicalKind(row.kind))).flatMap(row => sources(row.sources))].slice(0, 128);
-  const byRef = indexUnique(refs, ref => ref.ref_id);
-  const byNumber = indexUnique(refs, ref => ref.number);
+  const refs = [...sources(isNative ? presentation.references : null), ...rows.flatMap(row => {
+    const kind = canonicalKind(row.kind);
+    return kind === 'cite' || kinds.get(kind) === 'links'
+      ? [...sources(row.sources), ...sources(row.links), ...sources([{ url: row.url, title: row.label }])]
+      : [];
+  })].slice(0, 128);
+  const sameTarget = (a, b) => a.url === b.url && a.file === b.file;
+  const byRef = indexUnique(refs, ref => ref.ref_id, sameTarget);
+  const byNumber = indexUnique(refs, ref => ref.number, sameTarget);
   const numbered = new Map();
   const reserved = new Set();
   for (const [number, row] of byNumber) {
@@ -265,5 +271,9 @@ export function nativeProtocol(presentation, streaming, legacyImages = []) {
     }
     return { text: text + value.slice(cursor), blocks: placed };
   };
-  return { rewrite, extract, links: refs.filter(row => !row.file), unknown: () => [...unavailable] };
+  const links = new Map();
+  for (const row of refs) {
+    if (!row.file && !links.get(row.url)?.title) links.set(row.url, row);
+  }
+  return { rewrite, extract, links: [...links.values()], unknown: () => [...unavailable] };
 }

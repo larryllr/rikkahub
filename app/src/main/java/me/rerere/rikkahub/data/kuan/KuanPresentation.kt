@@ -21,6 +21,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val SOURCE = "kuan:form_source"
 private const val GROUPS = "kuan:form_groups"
+private const val STABLE_FORMS = "kuan:stable_forms"
 private const val HISTORY = "kuan:form_history"
 private const val PROJECTED = "kuan:presentation_v2"
 private const val LAYOUT_PROJECTED = "kuan:layout_v2"
@@ -30,7 +31,7 @@ internal const val MAX_PRESENTATION = 256 * 1024
 private const val MAX_RICH_SOURCE = 1024 * 1024
 private val imageMarker = Regex("""<AsyncImage(?:Group)?(?=[\s/>]|$)|(?:\uE200|\\u(?:\{e200\}|e200))image_group""")
 private val sourceHeading = Regex(
-    """^[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:\*\*|__)?(?:\u6765\u6e90|\u53c2\u8003\u6765\u6e90|\u53c2\u8003\u8d44\u6599|\u5f15\u7528\u6765\u6e90|sources?|references?|citations?)(?=[:\uff1a*_\s]|$)""",
+    """^[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:\*\*|__)?(?:\u6765\u6e90|\u53c2\u8003(?:\u6765\u6e90|\u8d44\u6599|\u94fe\u63a5|\u6587\u732e)|\u5f15\u7528\u6765\u6e90|sources?|references?|citations?)(?=[:\uff1a*_\s]|$)""",
     setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
 )
 private val scriptLock = Mutex()
@@ -85,7 +86,7 @@ private fun String.hasVisibleKuanTag() = hasVisibleKuanToken(kuanPresentationTag
 private fun UIMessagePart.Text.needsProjection(): Boolean {
     val meta = metadata
     if (meta?.flag(PROJECTED) == true) {
-        return text.hasVisibleKuanToken(kuanPresentationControl) ||
+        return legacyFormSource() != null || text.hasVisibleKuanToken(kuanPresentationControl) ||
             (meta.flag(LAYOUT_PROJECTED) != true && text.hasVisibleKuanTag())
     }
     return kuanFormSource() != null || nativeMarkdown() != null || meta?.obj(KUAN_WEB_PRESENTATION) != null || text.hasKuanMarkup() ||
@@ -170,10 +171,18 @@ internal suspend fun finishKuanPresentation(context: Context, message: UIMessage
         if (!previouslyProjected) {
             metadata.remove(SOURCE)
             metadata.remove(GROUPS)
+            metadata.remove(STABLE_FORMS)
         }
         if (groups.isNotEmpty() && metadata[SOURCE] == null) {
             metadata[SOURCE] = JsonPrimitive(source)
-            metadata[GROUPS] = requireNotNull(display?.get("groups"))
+            metadata[GROUPS] = JsonArray(groups)
+            metadata[STABLE_FORMS] = JsonPrimitive(true)
+        } else if (previouslyProjected) {
+            val stored = part.legacyFormSource()?.let { projectKuanFormGroups(context, it) }
+            if (!stored.isNullOrEmpty()) {
+                metadata[GROUPS] = stored
+                metadata[STABLE_FORMS] = JsonPrimitive(true)
+            }
         }
         if (history != null && history != text) metadata[HISTORY] = JsonPrimitive(history)
         part.copy(text = text, metadata = JsonObject(metadata))
@@ -239,6 +248,7 @@ private fun fallbackKuanProse(source: String): String = buildString {
 }
 
 internal fun UIMessagePart.Text.kuanFormSource() = metadata?.string(SOURCE)
+private fun UIMessagePart.Text.legacyFormSource() = kuanFormSource()?.takeUnless { metadata?.flag(STABLE_FORMS) == true }
 internal fun UIMessagePart.Text.kuanFormGroups() = metadata?.array(GROUPS).orEmpty().mapNotNull { it as? JsonObject }
 internal fun UIMessagePart.Text.inlineKuanWebImages(): List<String> =
     metadata?.array(INLINE_IMAGES).orEmpty().asSequence().take(16)
@@ -284,7 +294,23 @@ internal suspend fun projectKuanPresentation(
     plain: Boolean = false,
     images: JsonArray = JsonArray(emptyList()),
     presentation: JsonObject? = null,
-): JsonObject? = withContext(Dispatchers.Default) {
+): JsonObject? = evaluateKuanPresentation(context, source) {
+    "KuanPresentation.project($it, $selections, $streaming, $plain, $images, $presentation)"
+} as? JsonObject
+
+internal suspend fun projectKuanFormGroups(
+    context: Context,
+    source: String,
+    selections: JsonObject = JsonObject(emptyMap()),
+): JsonArray? = evaluateKuanPresentation(context, source) {
+    "KuanPresentation.projectForms($it, $selections)"
+} as? JsonArray
+
+private suspend fun evaluateKuanPresentation(
+    context: Context,
+    source: String,
+    expression: (JsonPrimitive) -> String,
+): JsonElement? = withContext(Dispatchers.Default) {
     if (source.length > MAX_RICH_SOURCE) return@withContext null
     try {
         val script = bundledScript ?: scriptLock.withLock {
@@ -299,8 +325,8 @@ internal suspend fun projectKuanPresentation(
             evaluationTimeoutMillis = 2_000L
             evaluate<Unit>(script)
             evaluationTimeoutMillis = 400L
-            val result = evaluate<String>("JSON.stringify(KuanPresentation.project(${JsonPrimitive(source)}, $selections, $streaming, $plain, $images, $presentation))")
-            if (result.length <= MAX_RICH_SOURCE * 3) KuanJson.parseToJsonElement(result).asObject() else null
+            val result = evaluate<String>("JSON.stringify(${expression(JsonPrimitive(source))})")
+            if (result.length <= MAX_RICH_SOURCE * 3) KuanJson.parseToJsonElement(result) else null
         }
     } catch (e: CancellationException) {
         throw e

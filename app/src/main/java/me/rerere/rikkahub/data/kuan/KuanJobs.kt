@@ -119,7 +119,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
                         put("body", wireBody)
                     })
                 })
-            }, headers = mapOf("Idempotency-Key" to id)).asObject()
+            }, headers = mapOf("Idempotency-Key" to id), replaySafe = true).asObject()
             verify(receipt, record)
         } catch (error: CancellationException) {
             throw error

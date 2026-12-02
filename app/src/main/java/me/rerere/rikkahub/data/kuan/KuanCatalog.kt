@@ -274,7 +274,9 @@ internal class KuanCatalog(
         keys[mapKey]?.let { (value, expires) ->
             if (!refresh && expires > System.currentTimeMillis()) return@withLock value
         }
-        val row = session.json(scope, "$KUAN_API/chat/api-key", "POST", buildJsonObject { put("group_id", groupId) }).asObject()
+        val row = session.json(scope, "$KUAN_API/chat/api-key", "POST", buildJsonObject {
+            put("group_id", groupId)
+        }, replaySafe = true).asObject()
         if (row.long("group_id") != groupId || row.string("status") != "active") {
             throw KuanProtocolError("The API key is disabled or belongs to a different group")
         }
