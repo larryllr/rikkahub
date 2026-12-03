@@ -137,6 +137,7 @@ import me.rerere.rikkahub.utils.openUsageAccessSettings
 import okhttp3.OkHttpClient
 import org.koin.android.ext.android.inject
 import org.koin.compose.koinInject
+import me.rerere.rikkahub.utils.ACTION_KUAN_UPDATE
 import kotlin.uuid.Uuid
 
 private const val TAG = "RouteActivity"
@@ -230,6 +231,7 @@ class RouteActivity : ComponentActivity() {
             return
         }
         val destination = when (intent.action) {
+            ACTION_KUAN_UPDATE -> Screen.Setting
             ACTION_TRANSLATE -> Screen.Translator
             ACTION_MEDIA_CREATION -> Screen.ImageGen
             Intent.ACTION_SEND -> Screen.ShareHandler(

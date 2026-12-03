@@ -60,6 +60,7 @@ import me.rerere.hugeicons.stroke.Share04
 import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.hugeicons.stroke.Sun01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.isNotConfigured
 import me.rerere.rikkahub.data.files.FilesManager
@@ -120,6 +121,8 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                     )
                 }
             }
+
+            if (!BuildConfig.IS_PLAY_STORE) item("kuanUpdate") { KuanUpdateGroup() }
 
             if (settings.isNotConfigured()) {
                 item {

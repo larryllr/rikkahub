@@ -398,8 +398,9 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
         headers: Map<String, String> = emptyMap(),
         limit: Long = 4L * 1024 * 1024,
         replaySafe: Boolean = method == "GET",
+        callTimeoutSeconds: Long? = null,
     ): JsonElement = authorized(scope, replaySafe = replaySafe) {
-        api.json(path, method, it, body, headers = headers, limit = limit)
+        api.json(path, method, it, body, headers = headers, limit = limit, callTimeoutSeconds = callTimeoutSeconds)
     }
 }
 

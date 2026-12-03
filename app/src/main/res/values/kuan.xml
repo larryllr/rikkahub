@@ -38,6 +38,11 @@
   <string name="kuan_save">Save</string>
   <string name="kuan_refresh">Refresh</string>
   <string name="kuan_session_reconnecting">Your sign-in is saved. Reconnecting to Kuan API.</string>
+  <string name="kuan_job_retained">The reply connection was interrupted. The original task is still saved.</string>
+  <string name="kuan_job_ended">The previous task ended without a complete reply. You can try again.</string>
+  <string name="kuan_job_recover">Recover reply</string>
+  <string name="kuan_job_stop">Stop task</string>
+  <string name="kuan_job_stop_confirm">Stop this server task? Messages already saved on this device will remain.</string>
   <string name="kuan_group">Kuan API group</string>
   <string name="kuan_group_name">Group: %1$s</string>
   <string name="kuan_no_group">No authorized groups</string>
@@ -49,7 +54,11 @@
   <string name="kuan_no_compatible_update">No compatible package available</string>
   <string name="kuan_download_update">Install %1$s (%2$s)</string>
   <string name="kuan_update_permission">Installation permission required</string>
-  <string name="kuan_update_ready">Verified package ready</string>
+  <string name="kuan_update_ready">Install verified update</string>
+  <string name="kuan_update_available">Kuan API update available</string>
+  <string name="kuan_update_downloading">Downloading update</string>
+  <string name="kuan_update_progress">%1$d%%</string>
+  <string name="kuan_update_install_retry">Could not open installer. Try again</string>
   <string name="kuan_server_accepted">Accepted by server. You can leave this chat.</string>
   <string name="kuan_server_completed">Server reply received</string>
   <string name="kuan_image_reading">Reading reference images</string>

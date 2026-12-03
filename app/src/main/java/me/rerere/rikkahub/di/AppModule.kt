@@ -40,6 +40,7 @@ val appModule = module {
     single {
         UpdateChecker(
             appScope = get(),
+            context = get(),
         )
     }
 

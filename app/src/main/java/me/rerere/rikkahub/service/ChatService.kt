@@ -2,6 +2,8 @@ package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.kuan.KuanJobs
 import me.rerere.rikkahub.data.kuan.KuanJobRecord
+import me.rerere.rikkahub.data.kuan.KuanJobEnded
+import me.rerere.rikkahub.data.kuan.KuanJobRecoveryNeeded
 import me.rerere.rikkahub.data.kuan.KuanProtocolError
 import me.rerere.rikkahub.data.kuan.kuanRoute
 import me.rerere.rikkahub.data.kuan.finishKuanPresentation
@@ -121,6 +123,7 @@ data class ChatError(
 
 enum class ChatErrorSolution {
     CheckFastModelSettings,
+    RecoverKuanJob,
 }
 
 class ChatService internal constructor(
@@ -213,8 +216,17 @@ class ChatService internal constructor(
         solution: ChatErrorSolution? = null,
     ) {
         if (error is CancellationException) return
+        val displayError = when (error) {
+            is KuanJobRecoveryNeeded -> IllegalStateException(context.getString(R.string.kuan_job_retained), error)
+            is KuanJobEnded -> IllegalStateException(context.getString(R.string.kuan_job_ended), error)
+            else -> error
+        }
         _errors.update {
-            it + ChatError(title = title, error = error, conversationId = conversationId, solution = solution)
+            val action = solution ?: ChatErrorSolution.RecoverKuanJob.takeIf { error is KuanJobRecoveryNeeded }
+            val existing = if (action == ChatErrorSolution.RecoverKuanJob) {
+                it.filterNot { prior -> prior.conversationId == conversationId && prior.solution == action }
+            } else it
+            existing + ChatError(title = title, error = displayError, conversationId = conversationId, solution = action)
         }
     }
 
@@ -234,8 +246,7 @@ class ChatService internal constructor(
 
     init {
         appScope.launch {
-            kuanJobs.verifiedOwners.collect { owner ->
-                if (owner == null) return@collect
+            kuanJobs.recoveryTriggers.collect {
                 sessionManager.snapshot().filter { it.isInitialized }.forEach { session ->
                     try {
                         restoreKuanJob(session)
@@ -367,43 +378,12 @@ class ChatService internal constructor(
 
     private suspend fun restoreKuanJob(session: ConversationSession) {
         if (!session.canStartNextTurn) return
-        val record = kuanJobs.pending(session.id) ?: return
-        if (!session.state.value.canAttach(record)) return
+        if (kuanJobs.pending(session.id) == null) return
         synchronized(session) {
             if (!session.canStartNextTurn) return@synchronized
             session.setJob(launchGenerationJob(conversationId = session.id) {
                 try {
-                    val model = Model(id = record.model, modelId = record.wireModel, displayName = record.wireModel)
-                    val base = UIMessage(id = record.message, role = MessageRole.ASSISTANT,
-                        modelId = model.id, parts = emptyList())
-                    var message = base
-                    var handler = StreamChunkHandler(model)
-                    var presentation = KuanPresentationPreview(context)
-                    session.replyMessageId.value = record.message
-                    kuanJobs.events(record).collect { event ->
-                        if (event == StreamChunk.ResetAttempt) {
-                            handler = StreamChunkHandler(model)
-                            message = base
-                            presentation = KuanPresentationPreview(context)
-                        } else {
-                            message = handler.handle(listOf(message), event).single()
-                        }
-                        val visible = presentation.render(message)
-                        session.update { latest ->
-                            if (!latest.canAttach(record)) throw KuanProtocolError("Conversation branch changed during recovery")
-                            latest.upsertMessage(record.node, visible)
-                        }
-                    }
-                    val completed = finishKuanPresentation(context, message)
-                    val finished = filesManager.convertBase64ImagePartToLocalFile(completed).copy(
-                        finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
-                    )
-                    session.update { latest ->
-                        if (!latest.canAttach(record)) throw KuanProtocolError("Conversation branch changed during recovery")
-                        latest.upsertMessage(record.node, finished)
-                    }
-                    session.finishGeneration()
-                    kuanJobs.acknowledge(record.conversation, record.message)
+                    recoverKuanJob(session, reportEnded = true)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -413,12 +393,71 @@ class ChatService internal constructor(
         }
     }
 
+    internal fun retryKuanJob(conversationId: Uuid) {
+        appScope.launch {
+            withLoadedSession(conversationId) { restoreKuanJob(it) }
+        }
+    }
+
+    // Both reopening and pressing Retry reconcile the same persisted job before editing history.
+    private suspend fun recoverKuanJob(session: ConversationSession, reportEnded: Boolean = false): Boolean {
+        val record = kuanJobs.pending(session.id) ?: return false
+        val current = session.state.value
+        if (record.cursor != null && current.getMessageNodeByMessageId(record.message)
+                ?.messages?.any { it.id == record.message && it.finishedAt != null } == true) {
+            session.flush()
+            kuanJobs.acknowledge(record.conversation, record.message)
+            return true
+        }
+        if (!current.canAttach(record)) {
+            if (kuanJobs.releaseDetachedIfEnded(record)) return false
+            throw KuanJobRecoveryNeeded()
+        }
+        val model = Model(id = record.model, modelId = record.wireModel, displayName = record.wireModel)
+        val base = UIMessage(id = record.message, role = MessageRole.ASSISTANT, modelId = model.id, parts = emptyList())
+        var message = base
+        var handler = StreamChunkHandler(model)
+        var presentation = KuanPresentationPreview(context)
+        session.replyMessageId.value = record.message
+        try {
+            kuanJobs.events(record).collect { event ->
+                if (event == StreamChunk.ResetAttempt) {
+                    handler = StreamChunkHandler(model)
+                    message = base
+                    presentation = KuanPresentationPreview(context)
+                } else {
+                    message = handler.handle(listOf(message), event).single()
+                }
+                val visible = presentation.render(message)
+                session.update { latest ->
+                    if (!latest.canAttach(record)) throw KuanJobRecoveryNeeded()
+                    latest.upsertMessage(record.node, visible)
+                }
+            }
+            val completed = finishKuanPresentation(context, message)
+            val finished = filesManager.convertBase64ImagePartToLocalFile(completed).copy(
+                finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
+            )
+            session.update { latest ->
+                if (!latest.canAttach(record)) throw KuanJobRecoveryNeeded()
+                latest.upsertMessage(record.node, finished)
+            }
+        } catch (error: KuanJobEnded) {
+            if (reportEnded) throw error
+            return false
+        } finally {
+            session.finishGeneration()
+        }
+        kuanJobs.acknowledge(record.conversation, record.message)
+        return true
+    }
+
     private fun Conversation.canAttach(record: KuanJobRecord): Boolean {
-        val tail = messageNodes.lastOrNull() ?: return false
-        return if (tail.id == record.node) {
-            tail.currentMessage?.id == record.message &&
-                messageNodes.getOrNull(messageNodes.lastIndex - 1)?.currentMessage?.id == record.anchor
-        } else tail.currentMessage?.id == record.anchor && messageNodes.none { it.id == record.node }
+        val index = messageNodes.indexOfFirst { it.id == record.node }
+        return if (index >= 0) {
+            messageNodes[index].messages.any { it.id == record.message } &&
+                messageNodes.getOrNull(index - 1)?.messages?.any { it.id == record.anchor } == true
+        } else messageNodes.lastOrNull()?.currentMessage?.id == record.anchor
     }
 
     private suspend fun ensureInitialized(session: ConversationSession) {
@@ -610,10 +649,8 @@ class ChatService internal constructor(
         ) {
             try {
                 ensureInitialized(session)
+                recoverKuanJob(session)
                 finishInterruptedPendingTools(session)
-                if (kuanJobs.pending(conversationId) != null) {
-                    throw KuanProtocolError("Recover or stop the pending server task before sending a new message")
-                }
 
                 val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
                 val processedContent = queued.parts.replaceUserRegexes(assistant)
@@ -661,6 +698,9 @@ class ChatService internal constructor(
                 // The ordinary autoplay collector must not read a late voice reply again.
                 if (queued.reply == null) _generationDoneFlow.emit(conversationId)
             } catch (e: Exception) {
+                if (e is KuanJobRecoveryNeeded && queued.reply == null && session.submittingMessage?.id == queued.id) {
+                    session.inbox.defer(queued)
+                }
                 queued.reply?.completeExceptionally(e)
                 e.printStackTrace()
                 reportFailure(session, e, R.string.error_title_send_message)
@@ -689,6 +729,7 @@ class ChatService internal constructor(
                 )
                 // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知
                 if (session.state.value.isAwaitingToolApproval) return@launchGenerationJob
+                recoverKuanJob(session)
                 val notices = session.inbox.takeNotices()
                 if (notices.isEmpty()) return@launchGenerationJob
                 // 存成 user 节点：重新生成和分支都和普通消息一样
@@ -729,6 +770,7 @@ class ChatService internal constructor(
                     previousJob?.join()
                     session.replyMessageId.value = null
                     ensureInitialized(session)
+                    if (recoverKuanJob(session)) return@launchGenerationJob
                     val node = session.state.value.getMessageNodeByMessageId(messageId)
                         ?: return@launchGenerationJob
 
@@ -822,6 +864,7 @@ class ChatService internal constructor(
         // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
         var senderName = ""
         try {
+            if (recoverKuanJob(session)) return TurnResult.Finished(AgentFinishReason.Completed)
             val settings = settingsStore.awaitLoaded()
             // 清掉上一轮的建议；没法继续执行的工具调用发给模型会被拒绝，先去掉。
             // 重新生成时只清理要发给模型的节点，被重新生成的节点保持原样，旧回复留作分支
@@ -846,9 +889,6 @@ class ChatService internal constructor(
                 throw KuanProtocolError("Switch back to the original Kuan API group to retry this image")
             }
             val managed = turn.providerSetting.kuanRoute() != null
-            if (managed && kuanJobs.pending(conversationId) != null) {
-                throw KuanProtocolError("Recover or stop the pending server task before starting another reply")
-            }
             senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {

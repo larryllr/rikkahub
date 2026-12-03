@@ -23,6 +23,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -74,6 +75,119 @@ import org.koin.core.context.GlobalContext
 
 @RunWith(AndroidJUnit4::class)
 class KuanNativeContractTest {
+    @Test
+    fun brokenSubmissionResumesTheAcceptedJobAndUsesTheSameIdForAnUnacceptedJob() = runBlocking {
+        withTimeout(45_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val ids = CopyOnWriteArrayList<String>()
+                val beforeCommit = AtomicBoolean(false)
+                val dropPost = AtomicBoolean(true)
+                val api = KuanApi(KuanApi.privateClient().newBuilder().addInterceptor { chain ->
+                    val request = chain.request()
+                    val path = request.url.encodedPath
+                    if (path == "$KUAN_API/kuan/chat-jobs" && request.method == "POST") {
+                        ids += checkNotNull(request.header("Idempotency-Key"))
+                        if (dropPost.compareAndSet(true, false)) {
+                            if (!beforeCommit.get()) chain.proceed(request).close()
+                            throw IOException("Fixture broken pipe")
+                        }
+                    }
+                    if (path.startsWith("$KUAN_API/kuan/chat-jobs/") && fixture.created == null) {
+                        return@addInterceptor missingJob(request)
+                    }
+                    if (request.method == "DELETE") throw IOException("Fixture receipt connection failed")
+                    chain.proceed(request)
+                }.addInterceptor(fixture).build())
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val route = KuanRoute(checkNotNull(session.state.value.profile).scope, 1, KuanLane.WEB)
+                val jobs = KuanJobs(isolated, session, api)
+                val convo = Uuid.random()
+                repeat(2) { turn ->
+                    beforeCommit.set(turn == 1)
+                    dropPost.set(true)
+                    fixture.created = null
+                    val params = jobParams(convo)
+                    val seen = mutableListOf<StreamChunk>()
+                    jobs.start(route, "fixture-key-group-1", "chat_completions", params, buildJsonObject {}).collect { seen += it }
+                    assertTrue(seen.filterIsInstance<StreamChunk.TextDelta>().any { it.text == fixture.finalReply })
+                    jobs.acknowledge(convo, checkNotNull(params.backgroundTarget?.messageId))
+                    assertNull(jobs.pending(convo))
+                }
+                assertEquals(2, fixture.submits.get())
+                assertEquals(3, ids.size)
+                assertTrue(ids[0] != ids[1] && ids[1] == ids[2])
+            }
+        }
+    }
+
+    @Test
+    fun oldJobIsUnblockedOnlyByAnOwnedTerminalResultOrAnAuthoritative404() = runBlocking {
+        withTimeout(40_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val state = java.util.concurrent.atomic.AtomicReference("normal")
+                val api = fixtureApi(fixture) { request ->
+                    val path = request.url.encodedPath
+                    if (!path.startsWith("$KUAN_API/kuan/chat-jobs/")) null
+                    else when (state.get()) {
+                        "edge" -> reply(request, 404, "<html>Missing route</html>")
+                        "missing" -> missingJob(request)
+                        "ended" -> {
+                            val job = checkNotNull(fixture.created)
+                            reply(request, 202, buildJsonObject {
+                                put("code", 0)
+                                put("data", buildJsonObject {
+                                    put("id", job.string("client_job_id"))
+                                    put("client_job_id", job.string("client_job_id"))
+                                    put("conversation_id", job.string("conversation_id"))
+                                    put("assistant_message_id", job.string("assistant_message_id"))
+                                    put("request_persisted", true)
+                                    put("accepted_at", "2026-12-03T00:00:00Z")
+                                    put("status", "completed")
+                                    put("protocol", "chat_completions")
+                                })
+                            }.toString())
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val route = KuanRoute(checkNotNull(session.state.value.profile).scope, 1, KuanLane.WEB)
+                val jobs = KuanJobs(isolated, session, api)
+                val convo = Uuid.random()
+                fun begin() = jobs.start(route, "fixture-key-group-1", "chat_completions", jobParams(convo), buildJsonObject {})
+                begin().take(1).collect {}
+                val first = checkNotNull(jobs.pending(convo))
+                state.set("edge")
+                assertTrue(runCatching { jobs.events(first).collect {} }.exceptionOrNull() is KuanJobRecoveryNeeded)
+                assertEquals(first.id, jobs.pending(convo)?.id)
+                state.set("missing")
+                val ended = runCatching { jobs.events(first).collect {} }.exceptionOrNull()
+                assertEquals("missing", (ended as? KuanJobEnded)?.state)
+                assertNull(jobs.pending(convo))
+
+                state.set("normal")
+                begin().take(1).collect {}
+                assertTrue(jobs.pending(convo) != null)
+                state.set("ended")
+                jobs.cancel(convo)
+                assertNull(jobs.pending(convo))
+                assertEquals(2, fixture.submits.get())
+            }
+        }
+    }
+
+    private fun jobParams(conversation: Uuid) = TextGenerationParams(
+        model = me.rerere.ai.provider.Model(modelId = "fixture-web", displayName = "Fixture"),
+        sessionId = conversation.toString(),
+        backgroundTarget = BackgroundTarget(Uuid.random(), Uuid.random(), Uuid.random()),
+    )
+
+    private fun missingJob(request: Request) = reply(request, 404, """{"code":404,"message":"Task not found","data":null}""")
+
     @Test
     fun chatRecoversFrom401AfterSuccessfulTurnsWithoutSubmittingTheReplyTwice() = runBlocking {
         withTimeout(60_000) {

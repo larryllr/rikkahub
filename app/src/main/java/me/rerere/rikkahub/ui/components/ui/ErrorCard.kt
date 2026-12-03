@@ -15,12 +15,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
@@ -44,7 +50,9 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatErrorSolution
+import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.ui.context.LocalNavController
+import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
 
 @Composable
@@ -113,11 +121,16 @@ fun ErrorCard(
     val scope = rememberCoroutineScope()
     val checkFastModelSettings = stringResource(R.string.chat_page_check_fast_model_settings)
     val linkColor = MaterialTheme.colorScheme.primary
+    val pendingConversation = error.conversationId.takeIf { error.solution == ChatErrorSolution.RecoverKuanJob }
+    val chat = if (pendingConversation == null) null else koinInject<ChatService>()
+    var confirmStop by remember(error.id) { mutableStateOf(false) }
 
     // 5 秒后自动消失
     LaunchedEffect(error.id) {
-        delay(5000)
-        onDismiss()
+        if (pendingConversation == null) {
+            delay(5000)
+            onDismiss()
+        }
     }
 
     Surface(
@@ -177,6 +190,15 @@ fun ErrorCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (pendingConversation != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = {
+                            chat?.retryKuanJob(pendingConversation)
+                            onDismiss()
+                        }) { Text(stringResource(R.string.kuan_job_recover)) }
+                        TextButton(onClick = { confirmStop = true }) { Text(stringResource(R.string.kuan_job_stop)) }
+                    }
+                }
             }
             IconButton(
                 onClick = {
@@ -209,5 +231,24 @@ fun ErrorCard(
                 )
             }
         }
+    }
+    if (confirmStop && pendingConversation != null) {
+        AlertDialog(
+            onDismissRequest = { confirmStop = false },
+            title = { Text(stringResource(R.string.kuan_job_stop)) },
+            text = { Text(stringResource(R.string.kuan_job_stop_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmStop = false
+                    scope.launch {
+                        chat?.stopGeneration(pendingConversation)
+                        onDismiss()
+                    }
+                }) { Text(stringResource(R.string.kuan_job_stop)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmStop = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
     }
 }

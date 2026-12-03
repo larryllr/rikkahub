@@ -10,12 +10,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,6 +36,11 @@ import me.rerere.ai.ui.StreamChunk
 
 private const val JOB_PATH = "$KUAN_API/kuan/chat-jobs"
 private const val DELIVERY_CARD = "kuan.background"
+private val terminalStatus = setOf("completed", "failed", "cancelled", "interrupted")
+private val jobStatuses = terminalStatus + setOf("queued", "running")
+
+internal class KuanJobEnded(val state: String, cause: Throwable? = null) : IOException("Server task $state", cause)
+internal class KuanJobRecoveryNeeded(cause: Throwable? = null) : IOException("The original server task could not be recovered yet", cause)
 
 @Serializable
 internal data class KuanJobRecord(
@@ -54,7 +62,12 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
     private val wire = OpenAIWire(api.client)
     private val directory = File(context.noBackupFilesDir, "kuan-pending-jobs")
     private val lock = Mutex()
-    val verifiedOwners = session.state.map { it.profile?.scope?.takeUnless { _ -> it.recovering } }.distinctUntilChanged()
+    private val reconnects = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val recoveryTriggers = merge(reconnects, session.state.map { state ->
+        state.profile?.scope?.takeUnless { state.recovering }
+    }.distinctUntilChanged().filterNotNull().map { Unit })
+
+    fun onConnected() { reconnects.tryEmit(Unit) }
 
     private fun file(conversation: Uuid) = AtomicFile(File(directory, "$conversation.json"))
     private fun read(conversation: Uuid): KuanJobRecord? {
@@ -107,111 +120,139 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
             message, params.model.id, params.model.modelId, protocol,
         )
         lock.withLock {
-            if (read(conversation) != null) throw KuanProtocolError("This conversation already has a server task to recover")
+            if (read(conversation) != null) throw KuanJobRecoveryNeeded()
             write(record)
         }
-        try {
-            val receipt = session.json(route.scope, JOB_PATH, "POST", buildJsonObject {
-                put("client_job_id", id)
-                put("conversation_id", conversation.toString())
-                put("assistant_message_id", message.toString())
-                put("api_key", key)
-                put("attempts", buildJsonArray {
-                    add(buildJsonObject {
-                        put("protocol", protocol)
-                        put("body", wireBody)
-                    })
+        val body = buildJsonObject {
+            put("client_job_id", id)
+            put("conversation_id", conversation.toString())
+            put("assistant_message_id", message.toString())
+            put("api_key", key)
+            put("attempts", buildJsonArray {
+                add(buildJsonObject {
+                    put("protocol", protocol)
+                    put("body", wireBody)
                 })
-            }, headers = mapOf("Idempotency-Key" to id), replaySafe = true).asObject()
+            })
+        }
+        val confirmed = submit(record, body)
+        // A broken pipe can hide a committed POST. Check the original ID
+        // before retrying, and use that same idempotency key if it is absent.
+        val existing = if (confirmed) null else lookup(record, waitMs = 0)
+        if (!confirmed && existing == null) submit(record, body)
+        emitAll(events(record, existing))
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun submit(record: KuanJobRecord, body: JsonObject): Boolean {
+        return try {
+            val receipt = session.json(
+                record.scope, JOB_PATH, "POST", body,
+                headers = mapOf("Idempotency-Key" to record.id), replaySafe = true,
+            ).asObject()
             verify(receipt, record)
+            true
         } catch (error: CancellationException) {
             throw error
         } catch (error: KuanHttpError) {
-            if (error.status in 400..499 && error.status !in setOf(408, 409, 425)) {
+            if (error.apiEnvelope && error.status in 400..499 && error.status !in setOf(408, 409, 425)) {
                 remove(record)
                 throw error
             }
-            // A timed-out POST may already be committed; only query its original ID.
+            false
         } catch (_: IOException) {
-            // Do not submit to an alternate endpoint or allocate another task ID.
+            false
+        } catch (_: KuanProtocolError) {
+            false
         }
-        emitAll(events(record))
-    }.flowOn(Dispatchers.IO)
+    }
 
-    fun events(record: KuanJobRecord): Flow<StreamChunk> = flow {
+    fun events(record: KuanJobRecord): Flow<StreamChunk> = events(record, null)
+
+    private fun events(record: KuanJobRecord, initial: JsonObject?): Flow<StreamChunk> = flow {
         var cursor = 0L
-        var accepted = false
+        var first = true
         var decoder = KuanStreamDecoder(wire, record.protocol == "responses")
         while (true) {
-            val snapshot = try {
-                poll(record, cursor)
-            } catch (error: KuanHttpError) {
-                if (error.status == 404) {
-                    remove(record)
-                    throw KuanProtocolError("The server task was not found or its retention period expired")
-                }
-                throw error
+            val snapshot = (if (first) initial else null) ?: lookup(record, cursor) ?: run {
+                delay(800)
+                lookup(record, cursor, waitMs = 0)
+            } ?: run {
+                remove(record)
+                throw KuanJobEnded("missing")
             }
-            verify(snapshot, record)
-            if (!accepted) {
-                accepted = true
+            if (first) {
+                first = false
                 emit(StreamChunk.ServerToolStart(DELIVERY_CARD, "kuan_background"))
             }
-            val events = snapshot.array("events") ?: throw KuanProtocolError("Server task events are missing")
-            events.forEach { raw ->
-                val wrapped = raw.asObject()
-                val seq = wrapped.long("seq") ?: throw KuanProtocolError("Invalid server task cursor")
-                if (seq <= cursor) return@forEach
-                if (seq != cursor + 1 || wrapped.string("protocol") != record.protocol) {
-                    throw KuanProtocolError("Server task event order or protocol changed")
-                }
-                val event = wrapped.obj("event") ?: throw KuanProtocolError("Invalid server task event")
-                if (event.string("type") == "kuan.response.reset") {
-                    decoder = KuanStreamDecoder(wire, record.protocol == "responses")
-                    emit(StreamChunk.ResetAttempt)
-                    emit(StreamChunk.ServerToolStart(DELIVERY_CARD, "kuan_background"))
-                } else {
-                    try {
-                        decoder.accept(event.toString()).forEach { emit(it) }
-                    } catch (error: KuanProtocolError) {
-                        if (snapshot.string("status") in setOf("failed", "cancelled", "interrupted")) remove(record)
-                        throw error
-                    }
-                }
-                cursor = seq
-            }
-            val count = snapshot.long("event_count") ?: throw KuanProtocolError("Missing server task event count")
-            if (snapshot.long("cursor") != cursor || cursor > count) throw KuanProtocolError("Server task cursor was not confirmed")
             val status = snapshot.string("status")
-            if (cursor == count && status == "completed") {
-                decoder.accept("[DONE]").forEach { emit(it) }
-                emit(StreamChunk.ServerToolEnd(DELIVERY_CARD, status = ServerToolStatus.COMPLETED))
-                lock.withLock {
-                    if (read(record.conversation)?.id == record.id) write(record.copy(cursor = cursor))
+            try {
+                val events = snapshot.array("events") ?: throw KuanProtocolError("Server task events are missing")
+                events.forEach { raw ->
+                    val wrapped = raw.asObject()
+                    val seq = wrapped.long("seq") ?: throw KuanProtocolError("Invalid server task cursor")
+                    if (seq <= cursor) return@forEach
+                    if (seq != cursor + 1 || wrapped.string("protocol") != record.protocol) {
+                        throw KuanProtocolError("Server task event order or protocol changed")
+                    }
+                    val event = wrapped.obj("event") ?: throw KuanProtocolError("Invalid server task event")
+                    if (event.string("type") == "kuan.response.reset") {
+                        decoder = KuanStreamDecoder(wire, record.protocol == "responses")
+                        emit(StreamChunk.ResetAttempt)
+                        emit(StreamChunk.ServerToolStart(DELIVERY_CARD, "kuan_background"))
+                    } else {
+                        decoder.accept(event.toString()).forEach { emit(it) }
+                    }
+                    cursor = seq
                 }
-                break
-            }
-            if (cursor == count && status in setOf("failed", "cancelled", "interrupted")) {
+                val count = snapshot.long("event_count") ?: throw KuanProtocolError("Missing server task event count")
+                if (snapshot.long("cursor") != cursor || cursor > count) throw KuanProtocolError("Server task cursor was not confirmed")
+                if (cursor == count && status == "completed") {
+                    decoder.accept("[DONE]").forEach { emit(it) }
+                    emit(StreamChunk.ServerToolEnd(DELIVERY_CARD, status = ServerToolStatus.COMPLETED))
+                    lock.withLock {
+                        if (read(record.conversation)?.id == record.id) write(record.copy(cursor = cursor))
+                    }
+                    break
+                }
+                if (cursor == count && status in terminalStatus) {
+                    remove(record)
+                    throw KuanJobEnded(checkNotNull(status))
+                }
+            } catch (error: KuanProtocolError) {
+                if (status !in terminalStatus) throw KuanJobRecoveryNeeded(error)
                 remove(record)
-                throw KuanProtocolError("Server task $status")
+                throw KuanJobEnded(if (status == "completed") "unreadable" else checkNotNull(status), error)
             }
         }
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun poll(record: KuanJobRecord, cursor: Long): JsonObject {
+    private suspend fun lookup(record: KuanJobRecord, cursor: Long = 0L, waitMs: Int = 20_000): JsonObject? {
         var retries = 0
         while (true) {
             try {
                 return session.json(
-                    record.scope, "$JOB_PATH/${record.id}?after=$cursor&wait_ms=20000",
-                    limit = 120L * 1024 * 1024,
-                ).asObject()
+                    record.scope, "$JOB_PATH/${record.id}?after=$cursor&wait_ms=$waitMs",
+                    limit = 120L * 1024 * 1024, callTimeoutSeconds = 55,
+                ).asObject().also { verify(it, record) }
+            } catch (error: KuanProtocolError) {
+                if (retries >= 2) throw KuanJobRecoveryNeeded(error)
             } catch (error: IOException) {
-                val status = (error as? KuanHttpError)?.status
-                if (retries == 5 || status != null && status !in listOf(408, 425, 429, 502, 503, 504)) throw error
-                delay(1000L shl retries++)
+                val http = error as? KuanHttpError
+                if (http?.status == 404 && http.apiEnvelope) return null
+                if (retries == 5 || http != null && http.status !in setOf(408, 425, 429, 500, 502, 503, 504)) {
+                    throw KuanJobRecoveryNeeded(error)
+                }
             }
+            delay(600L shl retries++)
         }
+    }
+
+    suspend fun releaseDetachedIfEnded(record: KuanJobRecord): Boolean {
+        val snapshot = lookup(record, waitMs = 0)
+        if (snapshot != null && snapshot.string("status") !in terminalStatus) return false
+        // Do not delete the server's copy when the original branch is no longer available.
+        remove(record)
+        return true
     }
 
     private fun verify(snapshot: JsonObject, record: KuanJobRecord) {
@@ -219,7 +260,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
             snapshot.string("id") != record.id || snapshot.string("client_job_id") != record.id ||
             snapshot.string("conversation_id") != record.conversation.toString() ||
             snapshot.string("assistant_message_id") != record.message.toString() ||
-            snapshot.string("protocol") != record.protocol
+            snapshot.string("protocol") != record.protocol || snapshot.string("status") !in jobStatuses
         ) throw KuanProtocolError("The server did not verify ownership and persistence of this task")
     }
 
@@ -227,12 +268,17 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
         val record = pending(conversation) ?: return@withContext
         val cursor = record.cursor ?: return@withContext
         if (record.message != message || cursor <= 0) return@withContext
-        try {
-            session.json(record.scope, "$JOB_PATH/${record.id}?after=$cursor", "DELETE", replaySafe = true)
-        } catch (error: KuanHttpError) {
-            if (error.status != 404) throw error
-        }
+        // The reply is already saved locally. Failure to acknowledge delivery
+        // must not lock this conversation; server retention still applies.
         remove(record)
+        try {
+            session.json(record.scope, "$JOB_PATH/${record.id}?after=$cursor", "DELETE",
+                replaySafe = true, callTimeoutSeconds = 8)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Best-effort receipt only, not part of local completion.
+        }
     }
 
     suspend fun cancel(conversation: Uuid) = withContext(Dispatchers.IO) {
@@ -242,9 +288,14 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
                 record.scope, "$JOB_PATH/${record.id}/cancel", "POST", buildJsonObject {}, replaySafe = true,
             ).asObject()
             verify(snapshot, record)
-            if (snapshot.string("status") == "cancelled") remove(record)
+            if (snapshot.string("status") in terminalStatus) remove(record) else throw KuanJobRecoveryNeeded()
         } catch (error: KuanHttpError) {
-            if (error.status == 404) remove(record) else throw error
+            if (error.status == 404 && error.apiEnvelope) remove(record) else throw KuanJobRecoveryNeeded(error)
+        } catch (error: KuanProtocolError) {
+            throw KuanJobRecoveryNeeded(error)
+        } catch (error: IOException) {
+            if (error is KuanJobRecoveryNeeded) throw error
+            throw KuanJobRecoveryNeeded(error)
         }
     }
 }

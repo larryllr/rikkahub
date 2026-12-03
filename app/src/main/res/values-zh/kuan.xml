@@ -38,6 +38,11 @@
   <string name="kuan_save">保存</string>
   <string name="kuan_refresh">刷新</string>
   <string name="kuan_session_reconnecting">登录已保留，正在重新连接宽 API。</string>
+  <string name="kuan_job_retained">回复连接中断，原任务仍已保留。</string>
+  <string name="kuan_job_ended">上一轮任务已结束，未收到完整回复。可以重新生成。</string>
+  <string name="kuan_job_recover">恢复回复</string>
+  <string name="kuan_job_stop">停止任务</string>
+  <string name="kuan_job_stop_confirm">停止这条服务器任务？已保存在本机的消息不会删除。</string>
   <string name="kuan_group">宽 API 分组</string>
   <string name="kuan_group_name">分组：%1$s</string>
   <string name="kuan_no_group">没有可用分组</string>
@@ -49,7 +54,11 @@
   <string name="kuan_no_compatible_update">没有兼容的安装包</string>
   <string name="kuan_download_update">安装 %1$s（%2$s）</string>
   <string name="kuan_update_permission">需要系统安装权限</string>
-  <string name="kuan_update_ready">安装包已校验</string>
+  <string name="kuan_update_ready">安装已校验的更新</string>
+  <string name="kuan_update_available">宽 API 有新版本</string>
+  <string name="kuan_update_downloading">正在下载更新</string>
+  <string name="kuan_update_progress">%1$d%%</string>
+  <string name="kuan_update_install_retry">无法打开安装界面，点击重试</string>
   <string name="kuan_server_accepted">服务器已接单，可以离开对话</string>
   <string name="kuan_server_completed">已接收服务器回复</string>
   <string name="kuan_image_reading">读取参考图</string>

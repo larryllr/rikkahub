@@ -28,7 +28,7 @@ internal const val KUAN_V1 = "$KUAN_ORIGIN/v1"
 internal const val KUAN_API = "/api/v1"
 internal val KuanJson = Json { ignoreUnknownKeys = true }
 
-internal class KuanHttpError(val status: Int, val code: String? = null) :
+internal class KuanHttpError(val status: Int, val code: String? = null, val apiEnvelope: Boolean = false) :
     IOException(listOfNotNull("Kuan API HTTP $status", code).joinToString(" · "))
 
 internal class KuanProtocolError(message: String) : IllegalStateException(message)
@@ -93,7 +93,7 @@ internal class KuanApi(
                 val payload = response.kuanPayload(limit)
                 val status = payload?.int("code")
                 if (envelope && status != null && status != 0) {
-                    throw KuanHttpError(status.takeIf { it in 400..599 } ?: 502, payload.kuanErrorCode())
+                    throw KuanHttpError(status.takeIf { it in 400..599 } ?: 502, payload.kuanErrorCode(), apiEnvelope = true)
                 }
                 if (payload == null) throw KuanProtocolError("Kuan API returned unreadable or oversized data")
                 if (envelope) {
@@ -124,7 +124,10 @@ internal fun Response.kuanHttpError(): KuanHttpError {
     } catch (_: IOException) {
         null
     }
-    return KuanHttpError(code, payload.kuanErrorCode())
+    return KuanHttpError(
+        code, payload.kuanErrorCode(),
+        apiEnvelope = payload != null && payload.int("code") == code && payload.string("message") != null && "data" in payload,
+    )
 }
 
 private fun Response.kuanPayload(limit: Long): JsonObject? {

@@ -8,6 +8,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
@@ -24,9 +26,10 @@ internal fun KuanUpdateGroup() {
     val result by checker.updateState.collectAsStateWithLifecycle()
     val download by checker.updates.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { checker.resumeInstall() }
     CardGroup(title = { Text(stringResource(R.string.kuan_update)) }) {
         item(
-            onClick = if (checker.configured) ({ checker.refresh() }) else null,
+            onClick = if (checker.configured && result !is UiState.Loading) ({ checker.refresh() }) else null,
             trailingContent = { Text(BuildConfig.VERSION_NAME) },
         ) { Text(stringResource(if (checker.configured) R.string.kuan_check_update else R.string.kuan_no_update_channel)) }
         if (checker.configured) {
@@ -39,9 +42,11 @@ internal fun KuanUpdateGroup() {
                     } else if (state.data.downloads.isEmpty()) {
                         item { Text(stringResource(R.string.kuan_no_compatible_update)) }
                     } else {
-                        state.data.downloads.forEach { entry ->
-                            item(onClick = { checker.downloadUpdate(context, entry) }) {
-                                Text(stringResource(R.string.kuan_download_update, state.data.version, entry.abi))
+                        if (download == DownloadState.Idle || download == DownloadState.Failed) {
+                            state.data.downloads.forEach { entry ->
+                                item(onClick = { checker.downloadUpdate(context, entry) }) {
+                                    Text(stringResource(R.string.kuan_download_update, state.data.version, entry.abi))
+                                }
                             }
                         }
                     }
@@ -50,10 +55,22 @@ internal fun KuanUpdateGroup() {
             }
         }
         when (val state = download) {
-            is DownloadState.Downloading -> formItem { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
-            DownloadState.PermissionNeeded -> item { Text(stringResource(R.string.kuan_update_permission)) }
+            is DownloadState.Downloading -> {
+                item(
+                    trailingContent = { Text(stringResource(R.string.kuan_update_progress, (state.progress * 100).toInt())) },
+                ) { Text(stringResource(R.string.kuan_update_downloading)) }
+                formItem { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
+            }
+            DownloadState.PermissionNeeded -> item(onClick = { checker.installReady() }) {
+                Text(stringResource(R.string.kuan_update_permission))
+            }
             DownloadState.Failed -> item { Text(stringResource(R.string.kuan_update_failed)) }
-            DownloadState.Ready -> item { Text(stringResource(R.string.kuan_update_ready)) }
+            DownloadState.Ready -> item(onClick = { checker.installReady() }) {
+                Text(stringResource(R.string.kuan_update_ready))
+            }
+            DownloadState.InstallUnavailable -> item(onClick = { checker.installReady() }) {
+                Text(stringResource(R.string.kuan_update_install_retry))
+            }
             else -> Unit
         }
     }

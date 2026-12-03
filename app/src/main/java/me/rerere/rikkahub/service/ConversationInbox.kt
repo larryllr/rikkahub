@@ -89,6 +89,12 @@ class ConversationInbox {
         )
     }
 
+    @Synchronized
+    internal fun defer(message: QueuedMessage) {
+        val current = state.value
+        mutableState.value = current.copy(paused = true, items = listOf(message) + current.items)
+    }
+
     /** 放入一条通知；同一来源已有没发出的通知时原地替换 */
     @Synchronized
     fun post(key: String, notice: UIMessagePart.Notice) {

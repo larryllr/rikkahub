@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.kuan.KuanCatalog
 import me.rerere.rikkahub.data.kuan.KuanSession
+import me.rerere.rikkahub.data.kuan.KuanJobs
 import me.rerere.rikkahub.data.remote.ModelsDevUpdater
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
@@ -48,6 +49,7 @@ import me.rerere.rikkahub.service.WebServerService
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.DatabaseUtil
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.workspace.WorkspaceManager
 import org.koin.android.ext.android.get
 import org.koin.android.ext.koin.androidContext
@@ -147,6 +149,7 @@ class RikkaHubApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_START) signals.trySend(Unit)
+                if (event == Lifecycle.Event.ON_RESUME) get<UpdateChecker>().resumeInstall()
             }
         )
         val connectivity = getSystemService(ConnectivityManager::class.java)
@@ -166,9 +169,11 @@ class RikkaHubApp : Application() {
         })
         get<AppScope>().launch {
             for (signal in signals) {
+                get<UpdateChecker>().refresh(automatic = true)
                 val session = get<KuanSession>()
                 session.recoverIfNeeded()
                 if (session.state.value.profile != null) {
+                    get<KuanJobs>().onConnected()
                     val catalog = get<KuanCatalog>()
                     if (catalog.state.value.error != null) catalog.refresh()
                 }
