@@ -3,6 +3,9 @@ package me.rerere.rikkahub
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
@@ -21,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -29,6 +33,8 @@ import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.kuan.KuanCatalog
+import me.rerere.rikkahub.data.kuan.KuanSession
 import me.rerere.rikkahub.data.remote.ModelsDevUpdater
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
@@ -112,6 +118,7 @@ class RikkaHubApp : Application() {
         startWebServerIfEnabled()
 
         resumeMemoryConsolidation()
+        observeKuanConnectivity()
 
         // Increment launch count
         incrementLaunchCount()
@@ -131,6 +138,40 @@ class RikkaHubApp : Application() {
                 get<MemoryConsolidationScheduler>().resumePending()
             }.onFailure {
                 Log.e(TAG, "resumeMemoryConsolidation failed", it)
+            }
+        }
+    }
+
+    private fun observeKuanConnectivity() {
+        val signals = Channel<Unit>(Channel.CONFLATED)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_START) signals.trySend(Unit)
+            }
+        )
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        connectivity?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            private var validated: Network? = null
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    if (validated != network) signals.trySend(Unit)
+                    validated = network
+                } else if (validated == network) validated = null
+            }
+
+            override fun onLost(network: Network) {
+                if (validated == network) validated = null
+            }
+        })
+        get<AppScope>().launch {
+            for (signal in signals) {
+                val session = get<KuanSession>()
+                session.recoverIfNeeded()
+                if (session.state.value.profile != null) {
+                    val catalog = get<KuanCatalog>()
+                    if (catalog.state.value.error != null) catalog.refresh()
+                }
             }
         }
     }

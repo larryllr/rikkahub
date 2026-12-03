@@ -37,6 +37,7 @@
   <string name="kuan_all_allowed_groups">All authorized groups</string>
   <string name="kuan_save">Save</string>
   <string name="kuan_refresh">Refresh</string>
+  <string name="kuan_session_reconnecting">Your sign-in is saved. Reconnecting to Kuan API.</string>
   <string name="kuan_group">Kuan API group</string>
   <string name="kuan_group_name">Group: %1$s</string>
   <string name="kuan_no_group">No authorized groups</string>

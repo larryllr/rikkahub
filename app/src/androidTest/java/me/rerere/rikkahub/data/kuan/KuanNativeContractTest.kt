@@ -6,14 +6,22 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -48,8 +56,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,6 +74,315 @@ import org.koin.core.context.GlobalContext
 
 @RunWith(AndroidJUnit4::class)
 class KuanNativeContractTest {
+    @Test
+    fun chatRecoversFrom401AfterSuccessfulTurnsWithoutSubmittingTheReplyTwice() = runBlocking {
+        withTimeout(60_000) {
+            isolatedSession { isolated, slot, scope ->
+                val fixture = Fixture()
+                val refreshes = AtomicInteger()
+                val uploadRejections = AtomicInteger()
+                val polls = CopyOnWriteArrayList<Pair<String, String?>>()
+                val api = fixtureApi(fixture) { request ->
+                    val path = request.url.encodedPath
+                    when {
+                        path == "$KUAN_API/auth/refresh" -> {
+                            val n = refreshes.incrementAndGet()
+                            assertEquals(if (n == 1) "fixture-refresh" else "rotated-refresh-1", request.jsonBody().string("refresh_token"))
+                            fixture.access = "rotated-access-$n"
+                            reply(request, 200, """{"code":0,"data":{"access_token":"${fixture.access}","refresh_token":"rotated-refresh-$n"}}""")
+                        }
+                        path == "$KUAN_API/kuan/chat-assets" && request.header("Authorization") == "Bearer fixture-user-42" -> {
+                            uploadRejections.incrementAndGet()
+                            reply(request, 401, """{"reason":"TOKEN_EXPIRED"}""")
+                        }
+                        request.method == "GET" && path.startsWith("$KUAN_API/kuan/chat-jobs/") && fixture.submits.get() == 3 -> {
+                            val cursor = request.url.queryParameter("after")
+                            polls += path to cursor
+                            if (cursor == "1" && request.header("Authorization") == "Bearer rotated-access-1") {
+                                unreadableUnauthorized(request)
+                            } else null
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                val settings = SettingsStore(
+                    PreferenceDataStoreFactory.create(scope = scope) { File(slot, "recovery.preferences_pb") }, scope,
+                )
+                val catalog = KuanCatalog(scope, session, api, settings)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val owner = checkNotNull(session.state.value.profile)
+                val epoch = session.state.value.epoch
+                catalog.state.first { !it.busy && it.groupId == 1L }
+                val web = settings.awaitLoaded().providers.filterIsInstance<ProviderSetting.OpenAI>()
+                    .single { it.kuanRoute()?.lane == KuanLane.WEB }
+                val model = web.models.single()
+                val files = GlobalContext.get().get<FilesManager>()
+                val jobs = KuanJobs(isolated, session, api)
+                val provider = KuanProvider(api, session, catalog, KuanAssets(isolated, session, api, files), jobs)
+                val conversation = Uuid.random()
+                val attachment = files.saveUploadFromBytes(fixture.original, "recovery.py", "text/x-python")
+                try {
+                    repeat(3) { turn ->
+                        val parts = buildList {
+                            add(UIMessagePart.Text("Test turn $turn"))
+                            if (turn == 2) add(UIMessagePart.Document(
+                                files.getFile(attachment).toUri().toString(), "recovery.py", "text/x-python",
+                            ))
+                        }
+                        val input = UIMessage(role = MessageRole.USER, parts = parts)
+                        val messageId = Uuid.random()
+                        val result = provider.generateText(
+                            web, listOf(input), TextGenerationParams(
+                                model = model, sessionId = conversation.toString(),
+                                backgroundTarget = BackgroundTarget(Uuid.random(), input.id, messageId),
+                            ),
+                        )
+                        assertEquals(fixture.finalReply, result.message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
+                        jobs.acknowledge(conversation, messageId)
+                        assertNull(jobs.pending(conversation))
+                    }
+                    assertEquals(2, refreshes.get())
+                    assertEquals(1, uploadRejections.get())
+                    assertEquals(1, fixture.uploads.get())
+                    assertEquals(3, fixture.submits.get())
+                    assertEquals(3, fixture.receipts.get())
+                    assertEquals(listOf("0", "1", "1"), polls.map { it.second })
+                    assertEquals(1, polls.map { it.first }.distinct().size)
+                    assertEquals(owner, session.state.value.profile)
+                    assertEquals(epoch, session.state.value.epoch)
+                } finally {
+                    files.delete(attachment.id)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun concurrent401sShareOneRefresh() = runBlocking {
+        withTimeout(25_000) {
+            isolatedSession { isolated, _, scope ->
+                val bothRejected = CountDownLatch(2)
+                val refreshes = AtomicInteger()
+                val fixture = Fixture()
+                val api = fixtureApi(fixture) { request ->
+                    when (request.url.encodedPath) {
+                        "$KUAN_API/fixture-read" -> if (request.header("Authorization") == "Bearer fixture-user-42") {
+                            bothRejected.countDown()
+                            check(bothRejected.await(5, TimeUnit.SECONDS))
+                            reply(request, 401, """{"reason":"TOKEN_EXPIRED"}""")
+                        } else {
+                            assertEquals("Bearer next", request.header("Authorization"))
+                            reply(request, 200, """{"code":0,"data":{}}""")
+                        }
+                        "$KUAN_API/auth/refresh" -> {
+                            refreshes.incrementAndGet()
+                            reply(request, 200, """{"code":0,"data":{"access_token":"next","refresh_token":"next-refresh"}}""")
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val owner = checkNotNull(session.state.value.profile)
+                List(2) { async { session.json(owner.scope, "$KUAN_API/fixture-read") } }.awaitAll()
+                assertEquals(1, refreshes.get())
+            }
+        }
+    }
+
+    @Test
+    fun rotationIsSavedWhenTheCallerLeavesAndOfflineStartupKeepsTheLogin() = runBlocking {
+        withTimeout(30_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val started = CompletableDeferred<Unit>()
+                val rotate = CountDownLatch(1)
+                val offlineAttempt = CompletableDeferred<Unit>()
+                val offline = AtomicBoolean(false)
+                val refreshes = AtomicInteger()
+                val api = fixtureApi(fixture) { request ->
+                    when (request.url.encodedPath) {
+                        "$KUAN_API/auth/me" -> if (offline.get()) {
+                            offlineAttempt.complete(Unit)
+                            throw IOException("Fixture is offline")
+                        } else null
+                        "$KUAN_API/fixture-read" -> if (request.header("Authorization") == "Bearer fixture-user-42") {
+                            reply(request, 401, """{"reason":"TOKEN_EXPIRED"}""")
+                        } else {
+                            assertEquals("Bearer next", request.header("Authorization"))
+                            reply(request, 200, """{"code":0,"data":{}}""")
+                        }
+                        "$KUAN_API/auth/refresh" -> {
+                            assertEquals(1, refreshes.incrementAndGet())
+                            started.complete(Unit)
+                            check(rotate.await(5, TimeUnit.SECONDS))
+                            fixture.access = "next"
+                            reply(request, 200, """{"code":0,"data":{"access_token":"next","refresh_token":"next-refresh"}}""")
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val owner = checkNotNull(session.state.value.profile)
+                val read = async { session.json(owner.scope, "$KUAN_API/fixture-read") }
+                started.await()
+                read.cancel()
+                rotate.countDown()
+                read.cancelAndJoin()
+                offline.set(true)
+                val reopened = KuanSession(isolated, scope, api)
+                offlineAttempt.await()
+                assertNull(reopened.state.value.profile)
+                assertTrue(reopened.state.value.ownerBound)
+                assertTrue(reopened.state.value.recovering)
+                offline.set(false)
+                reopened.recoverIfNeeded()
+                assertEquals(owner, reopened.state.value.profile)
+                assertFalse(reopened.state.value.recovering)
+                reopened.json(owner.scope, "$KUAN_API/fixture-read")
+                assertEquals(1, refreshes.get())
+            }
+        }
+    }
+
+    @Test
+    fun revokedSessionIsNotRefreshedOrReplayed() = runBlocking {
+        withTimeout(20_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val calls = AtomicInteger()
+                val api = fixtureApi(fixture) { request ->
+                    when (request.url.encodedPath) {
+                        "$KUAN_API/auth/refresh" -> error("Revoked access must not be refreshed")
+                        "$KUAN_API/fixture-read" -> {
+                            calls.incrementAndGet()
+                            reply(request, 401, """{"code":"TOKEN_REVOKED"}""")
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val owner = checkNotNull(session.state.value.profile)
+                val error = runCatching { session.json(owner.scope, "$KUAN_API/fixture-read") }.exceptionOrNull()
+                assertEquals("SESSION_EXPIRED", (error as? KuanHttpError)?.code)
+                assertEquals(1, calls.get())
+                assertNull(session.state.value.profile)
+                assertTrue(session.state.value.ownerBound)
+                assertFalse(session.state.value.recovering)
+            }
+        }
+    }
+
+    @Test
+    fun directReplyRechecksOnlyTheOriginalGroupBeforeOutputStarts() = runBlocking {
+        withTimeout(30_000) {
+            isolatedSession { isolated, slot, scope ->
+                val fixture = Fixture()
+                val calls = AtomicInteger()
+                val replacementChecks = AtomicInteger()
+                val api = fixtureApi(fixture) { request ->
+                    when (request.url.encodedPath) {
+                        "$KUAN_API/chat/api-key" -> if (calls.get() > 0) {
+                            assertEquals(1L, request.jsonBody().long("group_id"))
+                            replacementChecks.incrementAndGet()
+                            reply(request, 200, """{"code":0,"data":{"group_id":1,"status":"active","key":"replacement"}}""")
+                        } else null
+                        "/v1/chat/completions" -> when (calls.incrementAndGet()) {
+                            1 -> {
+                                assertEquals("Bearer fixture-key-group-1", request.header("Authorization"))
+                                reply(request, 401, """{"code":"INVALID_API_KEY"}""")
+                            }
+                            2 -> {
+                                assertEquals("Bearer replacement", request.header("Authorization"))
+                                sse(request, """{"id":"fixture","choices":[{"delta":{"content":"Recovered"},"finish_reason":"stop"}]}""", "[DONE]")
+                            }
+                            3 -> reply(request, 401, """{"code":"API_KEY_DISABLED"}""")
+                            4 -> sse(request,
+                                """{"id":"fixture","choices":[{"delta":{"content":"Partial"}}]}""",
+                                """{"type":"error","error":{"code":"INVALID_API_KEY"}}""",
+                            )
+                            else -> error("Unexpected reply replay")
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                val settings = SettingsStore(PreferenceDataStoreFactory.create(scope = scope) {
+                    File(slot, "recovery.preferences_pb")
+                }, scope)
+                val catalog = KuanCatalog(scope, session, api, settings)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                catalog.state.first { !it.busy && it.groupId == 1L }
+                val web = settings.awaitLoaded().providers.filterIsInstance<ProviderSetting.OpenAI>()
+                    .single { it.kuanRoute()?.lane == KuanLane.WEB }
+                val provider = KuanProvider(
+                    api, session, catalog, KuanAssets(isolated, session, api, GlobalContext.get().get()),
+                    KuanJobs(isolated, session, api),
+                )
+                val input = listOf(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("Test reply"))))
+                val params = TextGenerationParams(model = web.models.single())
+                val result = provider.generateText(web, input, params)
+                assertEquals("Recovered", result.message.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+                val disabled = runCatching { provider.generateText(web, input, params) }.exceptionOrNull()
+                assertEquals("API_KEY_DISABLED", (disabled as? KuanHttpError)?.code)
+                val partial = runCatching { provider.generateText(web, input, params) }.exceptionOrNull()
+                assertTrue(partial is KuanProtocolError)
+                assertEquals(1, replacementChecks.get())
+                assertEquals(4, calls.get())
+            }
+        }
+    }
+
+    private suspend fun isolatedSession(block: suspend (ContextWrapper, File, AppScope) -> Unit) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val slot = File.createTempFile("kuan-auth-recovery-", ".tmp", context.cacheDir)
+        check(slot.delete() && slot.mkdirs())
+        val isolated = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir() = slot
+            override fun getApplicationContext() = this
+        }
+        val scope = AppScope()
+        try {
+            block(isolated, slot, scope)
+        } finally {
+            scope.cancel()
+            slot.deleteRecursively()
+        }
+    }
+
+    private fun fixtureApi(fixture: Fixture, before: (Request) -> Response?): KuanApi =
+        KuanApi(KuanApi.privateClient().newBuilder()
+            .addInterceptor { chain -> before(chain.request()) ?: chain.proceed(chain.request()) }
+            .addInterceptor(fixture).build())
+
+    private fun reply(request: Request, status: Int, json: String) = Response.Builder().request(request)
+        .protocol(Protocol.HTTP_1_1).code(status).message("Fixture").body(json.toResponseBody()).build()
+
+    private fun sse(request: Request, vararg frames: String): Response {
+        val mime = "text/event-stream"
+        return reply(request, 200, "").newBuilder().header("Content-Type", mime)
+            .body(frames.joinToString("") { "data: $it\n\n" }.toResponseBody(mime.toMediaType()))
+            .build()
+    }
+
+    private fun Request.jsonBody() = KuanJson.parseToJsonElement(
+        Buffer().also { checkNotNull(body).writeTo(it) }.readUtf8(),
+    ).asObject()
+
+    private fun unreadableUnauthorized(request: Request) = reply(request, 401, "{}").newBuilder().body(object : ResponseBody() {
+        private val bytes = object : Source {
+            override fun read(sink: Buffer, byteCount: Long): Long = throw IOException("Fixture response decoding failed")
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+        }.buffer()
+        override fun contentType() = "application/json".toMediaType()
+        override fun contentLength() = -1L
+        override fun source(): BufferedSource = bytes
+    }).build()
+
     @Test
     fun cloudSyncUsesServerRevisionAndRetainsClassicFilesAndOtherEdits() = runBlocking<Unit> {
         withTimeout(45_000) {
@@ -425,6 +747,7 @@ class KuanNativeContractTest {
     }
 
     private class Fixture(private val admin: Boolean = false) : Interceptor {
+        @Volatile var access = "fixture-user-42"
         val original = "print('source preserved')\n".encodeToByteArray()
         val hash = MessageDigest.getInstance("SHA-256").digest(original).joinToString("") { "%02x".format(it) }
         val assetId = "asset-" + hash.take(32)
@@ -452,7 +775,7 @@ class KuanNativeContractTest {
                     ok(req, """{"access_token":"fixture-user-${if (second) 43 else 42}","refresh_token":"fixture-refresh","expires_in":3600}""")
                 }
                 path == "/api/v1/auth/me" -> {
-                    val id = auth?.removePrefix("Bearer fixture-user-")?.toLongOrNull()
+                    val id = if (auth == "Bearer $access") 42L else auth?.removePrefix("Bearer fixture-user-")?.toLongOrNull()
                     if (id == null) response(req, 401, "{}")
                     else ok(req, """{"id":$id,"role":"${if (admin) "admin" else "user"}","email":"native-fixture@example.invalid","balance":12.43}""")
                 }
@@ -530,7 +853,7 @@ class KuanNativeContractTest {
                     response(req, 200, data)
                 }
                 path == "/api/v1/kuan/chat-assets" -> {
-                    check(auth == "Bearer fixture-user-42")
+                    check(auth == "Bearer $access")
                     assertArrayEquals(original, Buffer().also { req.body!!.writeTo(it) }.readByteArray())
                     uploads.incrementAndGet()
                     ok(req, """{"id":"$assetId","sha256":"$hash","size":${original.size}}""")
@@ -550,15 +873,16 @@ class KuanNativeContractTest {
                     response(req, 200, frames.joinToString("") { "data: $it\n\n" }, "text/event-stream")
                 }
                 path == "/api/v1/kuan/chat-jobs" && req.method == "POST" -> {
-                    check(auth == "Bearer fixture-user-42")
+                    check(auth == "Bearer $access")
                     val job = read(req)
                     check(req.header("Idempotency-Key") == job.string("client_job_id"))
                     created = job
+                    released = false
                     submits.incrementAndGet()
                     ok(req, receipt(job, "queued", 0, emptyList()).toString(), 202)
                 }
                 path.startsWith("/api/v1/kuan/chat-jobs/") -> {
-                    check(auth == "Bearer fixture-user-42")
+                    check(auth == "Bearer $access")
                     val job = checkNotNull(created)
                     check(path.substringAfterLast('/') == job.string("client_job_id"))
                     val cursor = checkNotNull(req.url.queryParameter("after")?.toInt())

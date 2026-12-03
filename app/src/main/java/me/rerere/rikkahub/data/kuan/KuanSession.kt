@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.kuan
 
 import android.content.Context
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -14,8 +15,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,7 +31,7 @@ import kotlinx.serialization.json.put
 import me.rerere.rikkahub.AppScope
 
 internal data class KuanProfile(val id: Long, val email: String, val admin: Boolean, val balance: String?) {
-    val scope: String get() = UUID.nameUUIDFromBytes("$KUAN_ORIGIN\n$id".encodeToByteArray()).toString()
+    val scope: String get() = ownerScope(id)
 }
 
 internal data class KuanSessionState(
@@ -36,6 +39,7 @@ internal data class KuanSessionState(
     val profile: KuanProfile? = null,
     val epoch: Long = 0,
     val ownerBound: Boolean = false,
+    val recovering: Boolean = false,
 )
 internal data class KuanAuthPolicy(
     val registration: Boolean,
@@ -99,6 +103,7 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
     private var login: StoredLogin? = null
     private var pendingTotp: String? = null
     private var vaultUnavailable = false
+    private var retryBackoffUntil = 0L
 
     init {
         appScope.launch(Dispatchers.IO) {
@@ -108,17 +113,27 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
                 } catch (_: Exception) {
                     vaultUnavailable = true
                 }
+                mutableState.value = KuanSessionState(
+                    loading = false,
+                    ownerBound = login != null || vaultUnavailable,
+                    recovering = login?.access != null || login?.refresh != null,
+                )
+            }
+            recoverIfNeeded()
+        }
+    }
+
+    suspend fun recoverIfNeeded() {
+        state.first { !it.loading }
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (!state.value.recovering) return@withLock
                 try {
-                    if (login?.access != null) {
-                        val profile = verifyLocked()
-                        mutableState.value = KuanSessionState(false, profile, ownerBound = true)
-                    }
+                    verifyAndPublishLocked()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    // A network outage must not lock the user out of the local client.
-                } finally {
-                    mutableState.value = mutableState.value.copy(loading = false, ownerBound = login != null || vaultUnavailable)
+                    // Keep the saved login until the server confirms it was revoked.
                 }
             }
         }
@@ -169,6 +184,7 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
     }
 
     private suspend fun authenticate(path: String, body: JsonObject): Boolean = withContext(Dispatchers.IO) {
+        state.first { !it.loading }
         mutex.withLock {
             check(!vaultUnavailable) { "This device could not open its saved account" }
             pendingTotp = null
@@ -208,23 +224,35 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
     private fun saveLocked(value: StoredLogin) {
         vault.write(value)
         login = value
+        retryBackoffUntil = 0L
     }
 
-    private suspend fun refreshLocked(failedAccess: String? = null): StoredLogin {
-        val previous = login ?: throw KuanHttpError(401)
-        if (failedAccess != null && failedAccess != previous.access && previous.access != null) return previous
+    private suspend fun refreshLocked(): String {
+        val previous = login ?: throw signInRequired()
+        if (SystemClock.elapsedRealtime() < retryBackoffUntil) throw recoveryUnavailable()
         val refresh = previous.refresh ?: throw expireLocked(previous)
-        val data = try {
-            api.json("$KUAN_API/auth/refresh", "POST", body = buildJsonObject {
-                put("refresh_token", refresh)
-            }).asObject()
-        } catch (error: KuanHttpError) {
-            if (error.status == 401 && error.code in setOf("REFRESH_TOKEN_INVALID", "REFRESH_TOKEN_EXPIRED")) {
-                throw expireLocked(previous)
+        // Rotation invalidates the old refresh token on the server. Persist its
+        // replacement even if the view or request that triggered it is cancelled.
+        return withContext(NonCancellable) {
+            try {
+                val data = api.json("$KUAN_API/auth/refresh", "POST", body = buildJsonObject {
+                    put("refresh_token", refresh)
+                }, callTimeoutSeconds = 20).asObject()
+                val next = fromResponse(previous.ownerId, data)
+                if (next.refresh == null) throw KuanProtocolError("Missing rotated refresh token")
+                saveLocked(next)
+                checkNotNull(next.access)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (error is KuanHttpError && (error.sessionRevoked || error.status == 401 &&
+                        error.code in setOf("REFRESH_TOKEN_INVALID", "REFRESH_TOKEN_EXPIRED", "REFRESH_TOKEN_REUSED"))) {
+                    throw expireLocked(previous)
+                }
+                mutableState.value = mutableState.value.copy(recovering = true)
+                if (error is KuanHttpError && error.status == 401) throw recoveryUnavailable()
+                throw error
             }
-            throw error
         }
-        return fromResponse(previous.ownerId, data).also(::saveLocked)
     }
 
     private fun expireLocked(previous: StoredLogin): KuanHttpError {
@@ -234,11 +262,26 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
     }
 
     private suspend fun accessLocked(): String {
-        val snapshot = login ?: throw KuanHttpError(401)
+        val snapshot = login ?: throw signInRequired()
         if (snapshot.expiresAt > 0 && snapshot.refresh != null && snapshot.expiresAt < System.currentTimeMillis() + 30000) {
-            return refreshLocked().access ?: throw KuanHttpError(401)
+            return refreshLocked()
         }
-        return snapshot.access ?: throw KuanHttpError(401)
+        return snapshot.access ?: if (snapshot.refresh != null) refreshLocked() else throw signInRequired()
+    }
+
+    private fun rejectIfRevokedLocked(access: String, error: KuanHttpError) {
+        val current = login
+        if (current?.access == access && error.sessionRevoked) throw expireLocked(current)
+    }
+
+    private fun rejectRetriedLocked(access: String, error: KuanHttpError): Nothing {
+        rejectIfRevokedLocked(access, error)
+        if (error.status != 401) throw error
+        if (login?.access == access) {
+            retryBackoffUntil = SystemClock.elapsedRealtime() + 10_000
+            mutableState.value = mutableState.value.copy(recovering = true)
+        }
+        throw recoveryUnavailable()
     }
 
     private suspend fun fetchProfile(token: String): KuanProfile {
@@ -248,30 +291,49 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
         return KuanProfile(id, email, profile.string("role") == "admin", profile.string("balance"))
     }
 
-    private suspend fun verifyLocked(): KuanProfile {
+    private suspend fun verifyAndPublishLocked(): KuanProfile {
         val access = accessLocked()
         val profile = try {
             fetchProfile(access)
         } catch (error: KuanHttpError) {
+            rejectIfRevokedLocked(access, error)
             if (error.status != 401) throw error
-            fetchProfile(refreshLocked(access).access ?: throw KuanHttpError(401))
+            val renewed = refreshLocked()
+            try {
+                fetchProfile(renewed)
+            } catch (retryError: KuanHttpError) {
+                rejectRetriedLocked(renewed, retryError)
+            }
         }
         if (profile.id != login?.ownerId) throw KuanProtocolError("Account identity changed")
+        mutableState.value = mutableState.value.copy(profile = profile, recovering = false)
         return profile
     }
 
     suspend fun profile(): KuanProfile = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            verifyLocked().also { mutableState.value = mutableState.value.copy(loading = false, profile = it) }
-        }
+        state.first { !it.loading }
+        mutex.withLock { verifyAndPublishLocked() }
+    }
+
+    private suspend fun requireProfileLocked(scope: String): KuanProfile {
+        // Check the local owner before sending credentials, even when starting offline.
+        val owner = login?.ownerId ?: throw signInRequired()
+        if (scope != ownerScope(owner)) throw signInRequired()
+        return state.value.profile ?: verifyAndPublishLocked()
+    }
+
+    suspend fun requireProfile(scope: String): KuanProfile = withContext(Dispatchers.IO) {
+        state.first { !it.loading }
+        mutex.withLock { requireProfileLocked(scope) }
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
+        state.first { !it.loading }
         val old = mutex.withLock {
             val refresh = login?.refresh
             login?.let { saveLocked(StoredLogin(it.ownerId)) }
             pendingTotp = null
-            mutableState.value = mutableState.value.copy(loading = false, profile = null, epoch = mutableState.value.epoch + 1)
+            mutableState.value = mutableState.value.copy(profile = null, epoch = mutableState.value.epoch + 1, recovering = false)
             refresh
         }
         if (old != null) {
@@ -286,25 +348,42 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
     }
 
     suspend fun <T> authorized(scope: String, replaySafe: Boolean = false, block: suspend (String) -> T): T {
+        state.first { !it.loading }
         val (epoch, access) = withContext(Dispatchers.IO) {
             mutex.withLock {
-                if (mutableState.value.profile?.scope != scope) throw KuanHttpError(401)
+                requireProfileLocked(scope)
                 mutableState.value.epoch to accessLocked()
             }
         }
         val result = try {
             block(access)
         } catch (error: KuanHttpError) {
-            if (error.status != 401 || !replaySafe) throw error
+            if (error.status != 401 && !error.sessionRevoked) throw error
             val refreshed = withContext(Dispatchers.IO) {
                 mutex.withLock {
-                    if (!isCurrent(scope, epoch)) throw KuanHttpError(401)
-                    refreshLocked(access).access ?: throw KuanHttpError(401)
+                    if (!isCurrent(scope, epoch)) throw signInRequired()
+                    rejectIfRevokedLocked(access, error)
+                    if (!replaySafe || error.status != 401) throw error
+                    login?.access?.takeIf { it != access } ?: refreshLocked()
                 }
             }
-            block(refreshed)
+            try {
+                block(refreshed)
+            } catch (retryError: KuanHttpError) {
+                withContext(Dispatchers.IO) {
+                    mutex.withLock {
+                        if (!isCurrent(scope, epoch)) throw signInRequired()
+                        rejectRetriedLocked(refreshed, retryError)
+                    }
+                }
+            }
         }
-        if (!isCurrent(scope, epoch)) throw KuanHttpError(401)
+        if (state.value.recovering) {
+            mutex.withLock {
+                if (isCurrent(scope, epoch)) mutableState.value = mutableState.value.copy(recovering = false)
+            }
+        }
+        if (!isCurrent(scope, epoch)) throw signInRequired()
         return result
     }
 
@@ -323,3 +402,12 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
         api.json(path, method, it, body, headers = headers, limit = limit)
     }
 }
+
+private fun ownerScope(id: Long) = UUID.nameUUIDFromBytes("$KUAN_ORIGIN\n$id".encodeToByteArray()).toString()
+private fun signInRequired() = KuanHttpError(401, "SIGN_IN_REQUIRED")
+private fun recoveryUnavailable() = KuanHttpError(503, "SESSION_RECOVERY_UNAVAILABLE")
+
+private val KuanHttpError.sessionRevoked: Boolean
+    get() = status in setOf(401, 403) && code in setOf(
+        "TOKEN_REVOKED", "SESSION_BINDING_MISMATCH", "USER_INACTIVE", "USER_NOT_ACTIVE", "USER_NOT_FOUND",
+    )

@@ -94,8 +94,8 @@ internal fun KuanAccountPage() {
         }
     }
 
-    LaunchedEffect(profile?.scope, state.loading) {
-        if (state.loading) return@LaunchedEffect
+    LaunchedEffect(profile?.scope, state.loading, state.recovering) {
+        if (state.loading || profile == null && state.recovering) return@LaunchedEffect
         if (profile == null) {
             policyLoading = true
             try {
@@ -137,7 +137,19 @@ internal fun KuanAccountPage() {
                     item { Text(errorText, color = MaterialTheme.colorScheme.error) }
                 }
                 if (state.loading) return@LazyColumn
-                if (profile == null) {
+                if (profile == null && state.recovering) {
+                    item {
+                        CardGroup {
+                            item(headlineContent = { Text(stringResource(R.string.kuan_session_reconnecting)) })
+                            item(onClick = { run { session.profile() } }) {
+                                Text(stringResource(R.string.kuan_refresh))
+                            }
+                            item(onClick = { run { session.signOut() } }) {
+                                Text(stringResource(R.string.kuan_sign_out))
+                            }
+                        }
+                    }
+                } else if (profile == null) {
                     item {
                         KuanAuthForm(
                             policy = policy,

@@ -42,7 +42,9 @@ fun QuickStartCard(modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.End,
         ) {
             Button(onClick = { navController.navigate(Screen.KuanAccount) }) {
-                val label = if (session.profile == null) R.string.kuan_sign_in_action else R.string.kuan_account
+                val label = if (session.profile == null && !session.recovering) {
+                    R.string.kuan_sign_in_action
+                } else R.string.kuan_account
                 Text(stringResource(label))
             }
             TextButton(onClick = { navController.navigate(Screen.QuickStart) }) {

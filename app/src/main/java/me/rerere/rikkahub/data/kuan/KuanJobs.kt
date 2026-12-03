@@ -10,10 +10,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -52,6 +54,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
     private val wire = OpenAIWire(api.client)
     private val directory = File(context.noBackupFilesDir, "kuan-pending-jobs")
     private val lock = Mutex()
+    val verifiedOwners = session.state.map { it.profile?.scope?.takeUnless { _ -> it.recovering } }.distinctUntilChanged()
 
     private fun file(conversation: Uuid) = AtomicFile(File(directory, "$conversation.json"))
     private fun read(conversation: Uuid): KuanJobRecord? {
@@ -225,7 +228,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
         val cursor = record.cursor ?: return@withContext
         if (record.message != message || cursor <= 0) return@withContext
         try {
-            session.json(record.scope, "$JOB_PATH/${record.id}?after=$cursor", "DELETE")
+            session.json(record.scope, "$JOB_PATH/${record.id}?after=$cursor", "DELETE", replaySafe = true)
         } catch (error: KuanHttpError) {
             if (error.status != 404) throw error
         }
@@ -235,7 +238,9 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
     suspend fun cancel(conversation: Uuid) = withContext(Dispatchers.IO) {
         val record = pending(conversation) ?: return@withContext
         try {
-            val snapshot = session.json(record.scope, "$JOB_PATH/${record.id}/cancel", "POST", buildJsonObject {}).asObject()
+            val snapshot = session.json(
+                record.scope, "$JOB_PATH/${record.id}/cancel", "POST", buildJsonObject {}, replaySafe = true,
+            ).asObject()
             verify(snapshot, record)
             if (snapshot.string("status") == "cancelled") remove(record)
         } catch (error: KuanHttpError) {

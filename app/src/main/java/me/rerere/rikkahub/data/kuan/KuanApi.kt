@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 internal const val KUAN_ORIGIN = "https://kuanapi.kuankuan.de5.net"
 internal const val KUAN_V1 = "$KUAN_ORIGIN/v1"
@@ -70,30 +71,29 @@ internal class KuanApi(
         envelope: Boolean = true,
         limit: Long = 4L * 1024 * 1024,
         headers: Map<String, String> = emptyMap(),
+        callTimeoutSeconds: Long? = null,
     ): JsonElement = exchange(
         request(path, method, bearer, body?.toString()?.toRequestBody(JSON_TYPE), headers),
         envelope,
         limit,
+        callTimeoutSeconds,
     )
 
-    suspend fun exchange(request: Request, envelope: Boolean = true, limit: Long = 4L * 1024 * 1024): JsonElement =
+    suspend fun exchange(
+        request: Request,
+        envelope: Boolean = true,
+        limit: Long = 4L * 1024 * 1024,
+        callTimeoutSeconds: Long? = null,
+    ): JsonElement =
         withContext(Dispatchers.IO) {
-            client.newCall(request).await().use { response ->
-                val source = response.body.source()
-                val maxBytes = if (response.isSuccessful) limit else 8192L
-                val tooLarge = source.request(maxBytes + 1)
-                val payload = if (tooLarge) null else runCatching {
-                    KuanJson.parseToJsonElement(source.readUtf8()) as? JsonObject
-                }.getOrNull()
+            val call = client.newCall(request)
+            callTimeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
+            call.await().use { response ->
+                if (!response.isSuccessful) throw response.kuanHttpError()
+                val payload = response.kuanPayload(limit)
                 val status = payload?.int("code")
-                if (!response.isSuccessful || envelope && status != null && status != 0) {
-                    val reason = payload?.string("reason")
-                        ?: payload?.obj("error")?.string("code")
-                        ?: payload?.string("code")
-                    throw KuanHttpError(
-                        if (response.isSuccessful) (status?.takeIf { it in 400..599 } ?: 502) else response.code,
-                        reason?.takeIf { it.matches(Regex("[a-zA-Z0-9_.-]{1,64}")) },
-                    )
+                if (envelope && status != null && status != 0) {
+                    throw KuanHttpError(status.takeIf { it in 400..599 } ?: 502, payload.kuanErrorCode())
                 }
                 if (payload == null) throw KuanProtocolError("Kuan API returned unreadable or oversized data")
                 if (envelope) {
@@ -115,6 +115,30 @@ internal class KuanApi(
             .writeTimeout(90, TimeUnit.SECONDS)
             .build()
     }
+}
+
+// A malformed or truncated error body must not mask a known HTTP status.
+internal fun Response.kuanHttpError(): KuanHttpError {
+    val payload = try {
+        kuanPayload(8192L)
+    } catch (_: IOException) {
+        null
+    }
+    return KuanHttpError(code, payload.kuanErrorCode())
+}
+
+private fun Response.kuanPayload(limit: Long): JsonObject? {
+    val source = body.source()
+    if (source.request(limit + 1)) return null
+    val value = source.readUtf8()
+    return runCatching { KuanJson.parseToJsonElement(value) as? JsonObject }.getOrNull()
+}
+
+private val errorCodePattern = Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")
+
+private fun JsonObject?.kuanErrorCode(): String? = this?.let { payload ->
+    sequenceOf(payload.string("reason"), payload.obj("error")?.string("code"), payload.string("code"))
+        .filterNotNull().firstOrNull(errorCodePattern::matches)
 }
 
 internal fun JsonObject.string(name: String) = (get(name) as? JsonPrimitive)?.contentOrNull

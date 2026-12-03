@@ -37,6 +37,7 @@
   <string name="kuan_all_allowed_groups">显示全部有权使用的分组</string>
   <string name="kuan_save">保存</string>
   <string name="kuan_refresh">刷新</string>
+  <string name="kuan_session_reconnecting">登录已保留，正在重新连接宽 API。</string>
   <string name="kuan_group">宽 API 分组</string>
   <string name="kuan_group_name">分组：%1$s</string>
   <string name="kuan_no_group">没有可用分组</string>

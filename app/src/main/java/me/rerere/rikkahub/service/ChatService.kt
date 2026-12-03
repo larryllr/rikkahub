@@ -234,6 +234,20 @@ class ChatService internal constructor(
 
     init {
         appScope.launch {
+            kuanJobs.verifiedOwners.collect { owner ->
+                if (owner == null) return@collect
+                sessionManager.snapshot().filter { it.isInitialized }.forEach { session ->
+                    try {
+                        restoreKuanJob(session)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        reportFailure(session, error, R.string.error_title_generation)
+                    }
+                }
+            }
+        }
+        appScope.launch {
             backgroundShellManager.noticeEvents.collect { event ->
                 when (event) {
                     is BackgroundShellNoticeEvent.Posted -> postNotice(event.conversationId, event.key, event.notice)

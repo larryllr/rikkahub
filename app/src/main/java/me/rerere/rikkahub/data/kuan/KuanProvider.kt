@@ -104,21 +104,26 @@ internal class KuanProvider(
             val protocol = if (resolved.useResponseApi) "responses" else "chat_completions"
             emitAll(jobs.start(route, resolved.apiKey, protocol, updated, JsonObject(body)))
         } else {
-            val request = api.request(
-                url, "POST", resolved.apiKey,
-                JsonObject(body).toString().toRequestBody(KuanApi.JSON_TYPE),
-                headers = mapOf("Accept" to "text/event-stream"),
-            )
-            val decoder = KuanStreamDecoder(wire, resolved.useResponseApi)
-            emitAll(directEvents(request, decoder, route.scope, epoch))
+            val payload = JsonObject(body).toString().toRequestBody(KuanApi.JSON_TYPE)
+            catalog.withGroupKey(route.scope, route.groupId, resolved.apiKey) { key ->
+                if (!session.isCurrent(route.scope, epoch)) throw KuanProtocolError("Sign-in changed before starting this reply")
+                val request = api.request(url, "POST", key, payload, headers = mapOf("Accept" to "text/event-stream"))
+                emitAll(directEvents(request, KuanStreamDecoder(wire, resolved.useResponseApi), route.scope, epoch))
+            }
         }
     }.flowOn(Dispatchers.IO)
 
     private fun directEvents(request: Request, decoder: KuanStreamDecoder, scope: String, epoch: Long): Flow<StreamChunk> = callbackFlow {
         val listener = object : EventSourceListener() {
+            private var opened = false
+
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                opened = true
+            }
+
             override fun onEvent(source: EventSource, id: String?, type: String?, data: String) {
                 try {
-                    if (!session.isCurrent(scope, epoch)) throw KuanHttpError(401)
+                    if (!session.isCurrent(scope, epoch)) throw KuanProtocolError("Sign-in changed during this reply")
                     decoder.accept(data, id, type).forEach { chunk -> trySend(chunk) }
                     if (decoder.terminated) close()
                 } catch (error: Exception) {
@@ -136,7 +141,8 @@ internal class KuanProvider(
             }
 
             override fun onFailure(source: EventSource, error: Throwable?, response: Response?) {
-                close(response?.let { KuanHttpError(it.code) } ?: IOException("Kuan API stream connection failed"))
+                close(response?.takeUnless { opened || it.isSuccessful }?.kuanHttpError()
+                    ?: IOException("Kuan API stream connection failed", error))
             }
         }
         val source = EventSources.createFactory(api.client).newEventSource(request, listener)

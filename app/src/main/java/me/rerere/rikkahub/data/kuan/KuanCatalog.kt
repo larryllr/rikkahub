@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -192,7 +191,7 @@ internal class KuanCatalog(
             refreshedAt = 0L
         }
         val before = mutableState.value
-        if (!force && (groupId == null || groupId == before.groupId) &&
+        if (!force && before.error == null && (groupId == null || groupId == before.groupId) &&
             System.currentTimeMillis() - refreshedAt < 60_000
         ) return@withLock
         mutableState.value = before.copy(busy = true, error = null)
@@ -219,8 +218,7 @@ internal class KuanCatalog(
             }
             if (groupId != null && selected == null) throw KuanHttpError(403, "GROUP_UNAVAILABLE")
             if (selected != null) {
-                val key = key(profile.scope, selected.id, refresh = force)
-                val payload = api.json("/v1/models?kuan_chat=1", bearer = key, envelope = false).asObject()
+                val payload = modelListing(profile.scope, selected.id, refreshKey = force)
                 val additions = managedModels(payload, profile.scope, selected, profile.admin)
                 if (!session.isCurrent(profile.scope, epoch)) return@withLock
                 confirmed.value = confirmed.value.filterValues { it.kuanRoute()?.groupId != selected.id } +
@@ -254,11 +252,15 @@ internal class KuanCatalog(
             throw error
         } catch (error: Exception) {
             val id = mutableState.value.groupId
-            confirmed.value = confirmed.value.filterValues { it.kuanRoute()?.groupId != id }
-            settings.update { current ->
-                current.copy(providers = current.providers.map {
-                    if (it.kuanRoute()?.groupId == id) it.copyProvider(enabled = false) else it
-                })
+            if (error is KuanHttpError && (error.status == 403 ||
+                    error.code in setOf("SESSION_EXPIRED", "SIGN_IN_REQUIRED", "API_KEY_DISABLED"))) {
+                confirmed.value = confirmed.value.filterValues { it.kuanRoute()?.groupId != id }
+                if (id != null) keyLock.withLock { keys.remove(profile.scope to id) }
+                settings.update { current ->
+                    current.copy(providers = current.providers.map {
+                        if (it.kuanRoute()?.groupId == id) it.copyProvider(enabled = false) else it
+                    })
+                }
             }
             mutableState.value = mutableState.value.copy(error = error.kuanUiMessage())
         } finally {
@@ -266,14 +268,21 @@ internal class KuanCatalog(
         }
     }
 
-    suspend fun key(scope: String, groupId: Long, refresh: Boolean = false): String = keyLock.withLock {
-        if (session.state.value.profile?.scope != scope || state.value.groups.none { it.id == groupId }) {
+    suspend fun key(
+        scope: String,
+        groupId: Long,
+        refresh: Boolean = false,
+        rejectedKey: String? = null,
+    ): String = keyLock.withLock {
+        session.requireProfile(scope)
+        if (state.value.groups.none { it.id == groupId }) {
             throw KuanHttpError(403, "GROUP_UNAVAILABLE")
         }
         val mapKey = scope to groupId
         keys[mapKey]?.let { (value, expires) ->
-            if (!refresh && expires > System.currentTimeMillis()) return@withLock value
+            if (!refresh && value != rejectedKey && expires > System.currentTimeMillis()) return@withLock value
         }
+        keys.remove(mapKey)
         val row = session.json(scope, "$KUAN_API/chat/api-key", "POST", buildJsonObject {
             put("group_id", groupId)
         }, replaySafe = true).asObject()
@@ -291,8 +300,7 @@ internal class KuanCatalog(
         if (route.providerId != provider.id || route.modelId(model.modelId) != model.id) {
             throw KuanProtocolError("Model and group do not match")
         }
-        session.state.first { !it.loading }
-        if (session.state.value.profile?.scope != route.scope) throw KuanHttpError(401)
+        session.requireProfile(route.scope)
         if (confirmed.value[route.providerId] == null) refresh(route.groupId, force = true)
         val valid = confirmed.value[route.providerId]
             ?.takeIf { it.kuanRoute() == route && it.models.any { m -> m.id == model.id } }
@@ -306,11 +314,30 @@ internal class KuanCatalog(
         val profile = session.profile().takeIf { it.scope == scope } ?: throw KuanHttpError(401)
         val epoch = session.state.value.epoch
         val group = state.value.groups.firstOrNull { it.id == groupId } ?: throw KuanHttpError(403, "GROUP_UNAVAILABLE")
-        val listing = api.json("/v1/models?kuan_chat=1", bearer = key(scope, groupId), envelope = false).asObject()
+        val listing = modelListing(scope, groupId)
         if (!session.isCurrent(scope, epoch)) throw KuanHttpError(401)
         return managedModels(listing, scope, group, profile.admin).asSequence().flatMap { it.models }
             .filter { it.type == ModelType.IMAGE }.distinctBy { it.modelId }.toList()
     }
+
+    suspend fun <T> withGroupKey(
+        scope: String,
+        groupId: Long,
+        initialKey: String,
+        request: suspend (String) -> T,
+    ): T = try {
+        request(initialKey)
+    } catch (error: KuanHttpError) {
+        // Only use this for reads or an HTTP rejection before a stream starts.
+        // An explicitly disabled key or group is never routed around.
+        if (error.status != 401 || error.code !in setOf(null, "INVALID_API_KEY", "API_KEY_INVALID")) throw error
+        request(key(scope, groupId, rejectedKey = initialKey))
+    }
+
+    private suspend fun modelListing(scope: String, groupId: Long, refreshKey: Boolean = false): JsonObject =
+        withGroupKey(scope, groupId, key(scope, groupId, refresh = refreshKey)) { key ->
+            api.json("/v1/models?kuan_chat=1", bearer = key, envelope = false).asObject()
+        }
 }
 
 internal fun Throwable.kuanUiMessage(): String = when (this) {

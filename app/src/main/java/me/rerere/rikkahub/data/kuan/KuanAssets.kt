@@ -76,7 +76,8 @@ internal class KuanAssets(
                 }
             }
             val expected = hash.digest().joinToString("") { "%02x".format(it) }
-            val uploaded = session.authorized(scope) { access ->
+            // The asset endpoint authenticates before reading or storing the upload.
+            val uploaded = session.authorized(scope, replaySafe = true) { access ->
                 api.exchange(api.request(
                     "$KUAN_API/kuan/chat-assets",
                     "POST",
