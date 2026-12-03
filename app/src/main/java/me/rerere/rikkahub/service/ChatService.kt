@@ -218,7 +218,9 @@ class ChatService internal constructor(
         if (error is CancellationException) return
         val displayError = when (error) {
             is KuanJobRecoveryNeeded -> IllegalStateException(context.getString(R.string.kuan_job_retained), error)
-            is KuanJobEnded -> IllegalStateException(context.getString(R.string.kuan_job_ended), error)
+            is KuanJobEnded -> IllegalStateException(context.getString(
+                if (error.state == "not_submitted") R.string.kuan_job_not_submitted else R.string.kuan_job_ended,
+            ), error)
             else -> error
         }
         _errors.update {
@@ -378,12 +380,19 @@ class ChatService internal constructor(
 
     private suspend fun restoreKuanJob(session: ConversationSession) {
         if (!session.canStartNextTurn) return
-        if (kuanJobs.pending(session.id) == null) return
+        if (kuanJobs.pending(session.id) == null) {
+            if (session.inbox.resumeAfterKuanRecovery()) dispatchInbox(session.id)
+            return
+        }
         synchronized(session) {
             if (!session.canStartNextTurn) return@synchronized
             session.setJob(launchGenerationJob(conversationId = session.id) {
                 try {
                     recoverKuanJob(session, reportEnded = true)
+                    session.inbox.resumeAfterKuanRecovery()
+                } catch (error: KuanJobEnded) {
+                    session.inbox.resumeAfterKuanRecovery()
+                    addError(error, session.id, title = context.getString(R.string.error_title_generation))
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -407,10 +416,14 @@ class ChatService internal constructor(
                 ?.messages?.any { it.id == record.message && it.finishedAt != null } == true) {
             session.flush()
             kuanJobs.acknowledge(record.conversation, record.message)
+            clearKuanRecoveryError(session.id)
             return true
         }
         if (!current.canAttach(record)) {
-            if (kuanJobs.releaseDetachedIfEnded(record)) return false
+            if (kuanJobs.releaseDetachedIfEnded(record)) {
+                clearKuanRecoveryError(session.id)
+                return false
+            }
             throw KuanJobRecoveryNeeded()
         }
         val model = Model(id = record.model, modelId = record.wireModel, displayName = record.wireModel)
@@ -443,13 +456,21 @@ class ChatService internal constructor(
                 latest.upsertMessage(record.node, finished)
             }
         } catch (error: KuanJobEnded) {
+            clearKuanRecoveryError(session.id)
             if (reportEnded) throw error
             return false
         } finally {
             session.finishGeneration()
         }
         kuanJobs.acknowledge(record.conversation, record.message)
+        clearKuanRecoveryError(session.id)
         return true
+    }
+
+    private fun clearKuanRecoveryError(conversationId: Uuid) {
+        _errors.update { errors ->
+            errors.filterNot { it.conversationId == conversationId && it.solution == ChatErrorSolution.RecoverKuanJob }
+        }
     }
 
     private fun Conversation.canAttach(record: KuanJobRecord): Boolean {
@@ -589,7 +610,7 @@ class ChatService internal constructor(
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             // 没有排队的用户输入时，新消息就是用户要继续的意思；等待中的通知跟着这一轮发出
-            if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
+            session.inbox.resumeForNewMessage()
             session.inbox.enqueue(content, answer)
             dispatchInbox(conversationId)
         }
@@ -754,7 +775,7 @@ class ChatService internal constructor(
     // 发送、重新生成和审批失败时报告错误并暂停队列，排队的消息等用户处理完再继续
     private fun reportFailure(session: ConversationSession, error: Exception, @StringRes title: Int) {
         if (error is CancellationException) throw error
-        session.inbox.pause()
+        session.inbox.pause(waitingForKuanJob = error is KuanJobRecoveryNeeded || error is KuanJobEnded)
         addError(error, session.id, title = context.getString(title))
     }
 
@@ -770,7 +791,9 @@ class ChatService internal constructor(
                     previousJob?.join()
                     session.replyMessageId.value = null
                     ensureInitialized(session)
-                    if (recoverKuanJob(session)) return@launchGenerationJob
+                    val recovered = recoverKuanJob(session)
+                    session.inbox.resumeAfterKuanRecovery()
+                    if (recovered) return@launchGenerationJob
                     val node = session.state.value.getMessageNodeByMessageId(messageId)
                         ?: return@launchGenerationJob
 
@@ -1005,9 +1028,8 @@ class ChatService internal constructor(
         } catch (e: Exception) {
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
-            session.inbox.pause()
             e.printStackTrace()
-            addError(e, conversationId, title = context.getString(R.string.error_title_generation))
+            reportFailure(session, e, R.string.error_title_generation)
             Logging.log(TAG, "runTurn: $e")
             Logging.log(TAG, e.stackTraceToString())
             return TurnResult.Failed

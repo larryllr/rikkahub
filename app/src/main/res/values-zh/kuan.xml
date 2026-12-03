@@ -40,6 +40,8 @@
   <string name="kuan_session_reconnecting">登录已保留，正在重新连接宽 API。</string>
   <string name="kuan_job_retained">回复连接中断，原任务仍已保留。</string>
   <string name="kuan_job_ended">上一轮任务已结束，未收到完整回复。可以重新生成。</string>
+  <string name="kuan_job_not_submitted">消息上传中断，服务器未收到这条消息。点重试可以重新发送。</string>
+  <string name="kuan_job_submitting">正在向服务器发送消息…</string>
   <string name="kuan_job_recover">恢复回复</string>
   <string name="kuan_job_stop">停止任务</string>
   <string name="kuan_job_stop_confirm">停止这条服务器任务？已保存在本机的消息不会删除。</string>

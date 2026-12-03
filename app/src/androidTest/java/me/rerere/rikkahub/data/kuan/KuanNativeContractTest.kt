@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.kuan
 
+import android.app.Application
 import android.content.ContextWrapper
 import androidx.core.net.toUri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -18,6 +19,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
@@ -25,6 +27,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -37,6 +40,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.BackgroundTarget
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.OpenAIWire
 import me.rerere.ai.ui.StreamChunk
@@ -45,12 +49,14 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ChatErrorSolution
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -75,6 +81,106 @@ import org.koin.core.context.GlobalContext
 
 @RunWith(AndroidJUnit4::class)
 class KuanNativeContractTest {
+    @Test
+    fun sendingAfterTheServerMissesAnUploadAndTheReplyConnectionDropsContinuesTheConversation() = runBlocking {
+        withTimeout(85_000) {
+            isolatedSession { isolated, slot, scope ->
+                val fixture = Fixture()
+                val rejectedSubmit = java.util.concurrent.atomic.AtomicReference<JsonObject?>()
+                val duplicateRecovered = AtomicInteger()
+                val failPoll = AtomicBoolean(true)
+                val api = fixtureApi(fixture) { request ->
+                    val path = request.url.encodedPath
+                    when {
+                        path == "$KUAN_API/kuan/chat-jobs" && fixture.submits.get() == 2 -> {
+                            val body = request.jsonBody()
+                            if (rejectedSubmit.compareAndSet(null, body)) {
+                                reply(request, 408, """{"code":408,"message":"Incomplete body","data":null}""")
+                            } else {
+                                assertEquals(rejectedSubmit.get(), body)
+                                duplicateRecovered.incrementAndGet()
+                                null
+                            }
+                        }
+                        path.startsWith("$KUAN_API/kuan/chat-jobs/") && request.method == "GET" -> {
+                            val id = path.substringAfterLast('/')
+                            if (fixture.created?.string("client_job_id") != id) missingJob(request)
+                            else if (fixture.submits.get() == 3 && failPoll.get()) {
+                                reply(request, 404, "<html>interrupted route</html>")
+                            } else null
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                val settings = SettingsStore(
+                    PreferenceDataStoreFactory.create(scope = scope) { File(slot, "send-after-timeout.preferences_pb") }, scope,
+                )
+                val catalog = KuanCatalog(scope, session, api, settings)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                catalog.state.first { !it.busy && it.groupId == 1L }
+                val model = settings.awaitLoaded().providers.filterIsInstance<ProviderSetting.OpenAI>()
+                    .single { it.kuanRoute()?.lane == KuanLane.WEB }.models.single()
+                settings.update { current ->
+                    current.copy(chatModelId = model.id, assistants = current.assistants.map { it.copy(chatModelId = model.id) })
+                }
+
+                val koin = GlobalContext.get()
+                val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+                val files = koin.get<FilesManager>()
+                val jobs = KuanJobs(isolated, session, api)
+                val providers = ProviderManager(api.client, app) { _, _ -> error("Unexpected OAuth provider") }.apply {
+                    registerProvider("kuan", KuanProvider(api, session, catalog, KuanAssets(isolated, session, api, files), jobs))
+                }
+                val chat = ChatService(
+                    app, scope, koin.get(), settings, koin.get(),
+                    ChatRequestFactory(app, providers, koin.get(), koin.get(), koin.get(), koin.get(), koin.get()),
+                    koin.get(), koin.get(), koin.get(), koin.get(), files, koin.get(), koin.get(), jobs,
+                )
+                val id = Uuid.random()
+                chat.addConversationReference(id)
+                suspend fun send(text: String) {
+                    withContext(Dispatchers.Main) { chat.sendMessage(id, listOf(UIMessagePart.Text(text))) }
+                }
+                suspend fun waitForReplies(count: Int) {
+                    chat.getConversationFlow(id).first { conversation ->
+                        conversation.currentMessages.count {
+                            it.role == MessageRole.ASSISTANT && it.finishedAt != null && it.toText().contains("Final answer")
+                        } == count
+                    }
+                    chat.getGenerationJobStateFlow(id).first { it == null }
+                }
+                try {
+                    chat.initializeConversation(id)
+                    send("Before idle 1")
+                    waitForReplies(1)
+                    send("Before idle 2")
+                    waitForReplies(2)
+                    send("After timeout")
+                    chat.errors.first { errors -> errors.any { it.solution == ChatErrorSolution.RecoverKuanJob } }
+                    send("Queued during the interruption")
+                    chat.getInboxFlow(id).first { it.paused && it.messages.size == 1 }
+                    failPoll.set(false)
+                    send("New message after reconnect")
+                    waitForReplies(5)
+                    assertEquals(5, fixture.submits.get())
+                    assertEquals(5, fixture.receipts.get())
+                    assertEquals(1, duplicateRecovered.get())
+                    assertNull(jobs.pending(id))
+                    assertEquals(listOf(
+                        "Before idle 1", "Before idle 2", "After timeout",
+                        "Queued during the interruption", "New message after reconnect",
+                    ), chat.getConversationFlow(id).value.currentMessages.filter { it.role == MessageRole.USER }.map { it.toText() })
+                    assertFalse(chat.getInboxFlow(id).value.paused)
+                    assertTrue(chat.errors.value.none { it.solution == ChatErrorSolution.RecoverKuanJob })
+                } finally {
+                    chat.removeConversationReference(id)
+                    chat.deleteConversation(id)
+                }
+            }
+        }
+    }
+
     @Test
     fun brokenSubmissionResumesTheAcceptedJobAndUsesTheSameIdForAnUnacceptedJob() = runBlocking {
         withTimeout(45_000) {

@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -33,6 +32,8 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.OpenAIWire
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.StreamChunk
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 
 private const val JOB_PATH = "$KUAN_API/kuan/chat-jobs"
 private const val DELIVERY_CARD = "kuan.background"
@@ -58,7 +59,7 @@ internal data class KuanJobRecord(
 )
 
 /** Tracks a job independently of the network connection; never stores prompts, events, or keys here. */
-internal class KuanJobs(context: Context, private val session: KuanSession, api: KuanApi) {
+internal class KuanJobs(context: Context, private val session: KuanSession, private val api: KuanApi) {
     private val wire = OpenAIWire(api.client)
     private val directory = File(context.noBackupFilesDir, "kuan-pending-jobs")
     private val lock = Mutex()
@@ -91,11 +92,8 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
     }
 
     suspend fun pending(conversation: Uuid): KuanJobRecord? = withContext(Dispatchers.IO) {
-        if (!file(conversation).baseFile.isFile) return@withContext null
-        val scope = session.state.first { !it.loading }.profile?.scope ?: return@withContext null
-        lock.withLock {
-            read(conversation)?.takeIf { it.scope == scope }
-        }
+        val record = lock.withLock { read(conversation) } ?: return@withContext null
+        record.takeIf { session.ownsLocalData(it.scope) }
     }
 
     private suspend fun remove(record: KuanJobRecord) {
@@ -134,21 +132,26 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
                     put("body", wireBody)
                 })
             })
-        }
-        val confirmed = submit(record, body)
+        }.toString().toRequestBody(KuanApi.JSON_TYPE)
+        val confirmed = submit(record, body, freshConnection = false)
         // A broken pipe can hide a committed POST. Check the original ID
         // before retrying, and use that same idempotency key if it is absent.
-        val existing = if (confirmed) null else lookup(record, waitMs = 0)
-        if (!confirmed && existing == null) submit(record, body)
-        emitAll(events(record, existing))
+        val existing = if (confirmed) null else lookup(record, waitMs = 0, freshConnection = true)
+        val accepted = confirmed || existing != null || submit(record, body, freshConnection = true)
+        emitAll(events(record, existing, accepted))
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun submit(record: KuanJobRecord, body: JsonObject): Boolean {
+    private suspend fun submit(record: KuanJobRecord, body: RequestBody, freshConnection: Boolean): Boolean {
         return try {
-            val receipt = session.json(
-                record.scope, JOB_PATH, "POST", body,
-                headers = mapOf("Idempotency-Key" to record.id), replaySafe = true,
-            ).asObject()
+            val receipt = session.authorized(record.scope, replaySafe = true) { access ->
+                api.exchange(
+                    api.request(JOB_PATH, "POST", access, body, headers = mapOf("Idempotency-Key" to record.id)),
+                    // The gateway persists the request before starting the model. A
+                    // small POST does not need the generation or large upload timeout.
+                    callTimeoutSeconds = 20L.takeIf { body.contentLength() <= 256 * 1024 },
+                    freshConnection = freshConnection,
+                ).asObject()
+            }
             verify(receipt, record)
             true
         } catch (error: CancellationException) {
@@ -166,9 +169,9 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
         }
     }
 
-    fun events(record: KuanJobRecord): Flow<StreamChunk> = events(record, null)
+    fun events(record: KuanJobRecord): Flow<StreamChunk> = events(record, null, accepted = true)
 
-    private fun events(record: KuanJobRecord, initial: JsonObject?): Flow<StreamChunk> = flow {
+    private fun events(record: KuanJobRecord, initial: JsonObject?, accepted: Boolean): Flow<StreamChunk> = flow {
         var cursor = 0L
         var first = true
         var decoder = KuanStreamDecoder(wire, record.protocol == "responses")
@@ -178,7 +181,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
                 lookup(record, cursor, waitMs = 0)
             } ?: run {
                 remove(record)
-                throw KuanJobEnded("missing")
+                throw KuanJobEnded(if (accepted) "missing" else "not_submitted")
             }
             if (first) {
                 first = false
@@ -226,20 +229,28 @@ internal class KuanJobs(context: Context, private val session: KuanSession, api:
         }
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun lookup(record: KuanJobRecord, cursor: Long = 0L, waitMs: Int = 20_000): JsonObject? {
+    private suspend fun lookup(
+        record: KuanJobRecord,
+        cursor: Long = 0L,
+        waitMs: Int = 20_000,
+        freshConnection: Boolean = false,
+    ): JsonObject? {
         var retries = 0
         while (true) {
             try {
                 return session.json(
                     record.scope, "$JOB_PATH/${record.id}?after=$cursor&wait_ms=$waitMs",
-                    limit = 120L * 1024 * 1024, callTimeoutSeconds = 55,
+                    limit = 120L * 1024 * 1024,
+                    callTimeoutSeconds = if (waitMs == 0) 12 else 55,
+                    freshConnection = freshConnection || retries > 0,
                 ).asObject().also { verify(it, record) }
             } catch (error: KuanProtocolError) {
                 if (retries >= 2) throw KuanJobRecoveryNeeded(error)
             } catch (error: IOException) {
                 val http = error as? KuanHttpError
                 if (http?.status == 404 && http.apiEnvelope) return null
-                if (retries == 5 || http != null && http.status !in setOf(408, 425, 429, 500, 502, 503, 504)) {
+                val maxRetries = if (waitMs == 0) 2 else 5
+                if (retries >= maxRetries || http != null && http.status !in setOf(408, 425, 429, 500, 502, 503, 504)) {
                     throw KuanJobRecoveryNeeded(error)
                 }
             }

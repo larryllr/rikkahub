@@ -16,6 +16,7 @@ import kotlinx.serialization.json.longOrNull
 import me.rerere.common.http.await
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -72,11 +73,13 @@ internal class KuanApi(
         limit: Long = 4L * 1024 * 1024,
         headers: Map<String, String> = emptyMap(),
         callTimeoutSeconds: Long? = null,
+        freshConnection: Boolean = false,
     ): JsonElement = exchange(
         request(path, method, bearer, body?.toString()?.toRequestBody(JSON_TYPE), headers),
         envelope,
         limit,
         callTimeoutSeconds,
+        freshConnection,
     )
 
     suspend fun exchange(
@@ -84,9 +87,13 @@ internal class KuanApi(
         envelope: Boolean = true,
         limit: Long = 4L * 1024 * 1024,
         callTimeoutSeconds: Long? = null,
+        freshConnection: Boolean = false,
     ): JsonElement =
         withContext(Dispatchers.IO) {
-            val call = client.newCall(request)
+            val transport = if (freshConnection) {
+                client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+            } else client
+            val call = transport.newCall(request)
             callTimeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
             call.await().use { response ->
                 if (!response.isSuccessful) throw response.kuanHttpError()

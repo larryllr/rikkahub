@@ -327,6 +327,11 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
         mutex.withLock { requireProfileLocked(scope) }
     }
 
+    suspend fun ownsLocalData(scope: String): Boolean {
+        state.first { !it.loading }
+        return mutex.withLock { login?.ownerId?.let(::ownerScope) == scope }
+    }
+
     suspend fun signOut() = withContext(Dispatchers.IO) {
         state.first { !it.loading }
         val old = mutex.withLock {
@@ -399,8 +404,12 @@ internal class KuanSession(context: Context, appScope: AppScope, private val api
         limit: Long = 4L * 1024 * 1024,
         replaySafe: Boolean = method == "GET",
         callTimeoutSeconds: Long? = null,
+        freshConnection: Boolean = false,
     ): JsonElement = authorized(scope, replaySafe = replaySafe) {
-        api.json(path, method, it, body, headers = headers, limit = limit, callTimeoutSeconds = callTimeoutSeconds)
+        api.json(
+            path, method, it, body, headers = headers, limit = limit,
+            callTimeoutSeconds = callTimeoutSeconds, freshConnection = freshConnection,
+        )
     }
 }
 

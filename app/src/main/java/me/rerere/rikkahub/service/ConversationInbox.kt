@@ -73,6 +73,7 @@ class MessageQueuePausedException : IllegalStateException()
 class ConversationInbox {
     private val mutableState = MutableStateFlow(InboxState())
     val state = mutableState.asStateFlow()
+    private var waitingForKuanJob = false
 
     @Synchronized
     fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null) {
@@ -92,6 +93,7 @@ class ConversationInbox {
     @Synchronized
     internal fun defer(message: QueuedMessage) {
         val current = state.value
+        waitingForKuanJob = true
         mutableState.value = current.copy(paused = true, items = listOf(message) + current.items)
     }
 
@@ -178,7 +180,9 @@ class ConversationInbox {
     }
 
     @Synchronized
-    fun pause() {
+    fun pause(waitingForKuanJob: Boolean = false) {
+        if (state.value.paused && !this.waitingForKuanJob && waitingForKuanJob) return
+        this.waitingForKuanJob = waitingForKuanJob
         mutableState.value = state.value.copy(paused = true)
         state.value.messages.forEach { it.reply?.completeExceptionally(MessageQueuePausedException()) }
     }
@@ -191,6 +195,19 @@ class ConversationInbox {
 
     @Synchronized
     fun resume() {
+        waitingForKuanJob = false
         mutableState.value = state.value.copy(paused = false)
+    }
+
+    @Synchronized
+    internal fun resumeForNewMessage() {
+        if (waitingForKuanJob || state.value.messages.isEmpty()) resume()
+    }
+
+    @Synchronized
+    internal fun resumeAfterKuanRecovery(): Boolean {
+        if (!waitingForKuanJob) return false
+        resume()
+        return true
     }
 }

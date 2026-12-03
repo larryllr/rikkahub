@@ -167,6 +167,7 @@ class ChatRequestFactory(
                 val step = buildStep(turn, image?.context(messages) ?: messages, processingStatus, effectiveTools)
                 val anchor = messages.lastOrNull()?.takeIf { it.role == MessageRole.USER }?.id
                 return if (managed != null && effectiveTools.isEmpty() && backgroundNode != null && anchor != null) {
+                    processingStatus.value = context.getString(R.string.kuan_job_submitting)
                     step.copy(params = step.params.copy(backgroundTarget = BackgroundTarget(backgroundNode, anchor)))
                 } else step
             }

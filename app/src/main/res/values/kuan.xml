@@ -40,6 +40,8 @@
   <string name="kuan_session_reconnecting">Your sign-in is saved. Reconnecting to Kuan API.</string>
   <string name="kuan_job_retained">The reply connection was interrupted. The original task is still saved.</string>
   <string name="kuan_job_ended">The previous task ended without a complete reply. You can try again.</string>
+  <string name="kuan_job_not_submitted">The connection interrupted the upload. The server did not receive the message. Tap Retry to send it again.</string>
+  <string name="kuan_job_submitting">Sending message to server…</string>
   <string name="kuan_job_recover">Recover reply</string>
   <string name="kuan_job_stop">Stop task</string>
   <string name="kuan_job_stop_confirm">Stop this server task? Messages already saved on this device will remain.</string>
