@@ -7,6 +7,7 @@ import me.rerere.ai.ui.UIMessagePart
 
 private val fenceLine = Regex("""^ {0,3}(:{3,})([^\r\n]*)(?=\r?$)""", RegexOption.MULTILINE)
 private val directive = Regex("""([a-zA-Z][\w-]*)(?:[ \t]*\{.*\})?""")
+private val writingAttributes = Regex("""^writing[ \t]*\{""")
 
 private fun String.writingDelimiters(streaming: Boolean) = sequence {
     if (":::" !in this@writingDelimiters) return@sequence
@@ -22,7 +23,11 @@ private fun String.writingDelimiters(streaming: Boolean) = sequence {
         val tail = line.groupValues[2].trim(' ', '\t')
         val name = directive.matchEntire(tail)?.groupValues?.get(1)
         val open = containers.lastOrNull()
+        val atEnd = line.range.last == this@writingDelimiters.lastIndex
         when {
+            // Until the next characters arrive, do not interpret a partial name as another directive.
+            streaming && atEnd && tail != "writing" && "writing".startsWith(tail) &&
+                (tail.isNotEmpty() || open == null) -> yield(line.range)
             name != null -> {
                 val writing = name == "writing"
                 containers.addLast(width to writing)
@@ -31,11 +36,7 @@ private fun String.writingDelimiters(streaming: Boolean) = sequence {
             tail.isEmpty() && open != null -> if (width >= open.first) {
                 if (containers.removeLast().second) yield(line.range)
             }
-            line.range.last == this@writingDelimiters.lastIndex -> {
-                // A stream can stop in the attributes or in the directive name itself.
-                if (tail.startsWith("writing{") || tail.startsWith("writing {") ||
-                    streaming && "writing".startsWith(tail)) yield(line.range)
-            }
+            atEnd && '}' !in tail && writingAttributes.containsMatchIn(tail) -> yield(line.range)
         }
     }
 }

@@ -120,6 +120,9 @@ internal fun ChatReplyActivity(
             ReplyDetail.SOURCES -> sourcesLabel
             ReplyDetail.IMAGES -> imagesLabel
         }
+        // The modal has its own Android window. Keep the chat's URI handler, including owned attachments.
+        val handler = LocalUriHandler.current
+        val context = LocalContext.current
         ModalBottomSheet(
             onDismissRequest = { selected = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -139,7 +142,15 @@ internal fun ChatReplyActivity(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (detail) {
-                    ReplyDetail.SOURCES -> links.forEachIndexed { index, link -> ReplySourceRow(index + 1, link) }
+                    ReplyDetail.SOURCES -> links.forEachIndexed { index, link ->
+                        ReplySourceRow(index + 1, link) {
+                            try {
+                                handler.openUri(link.url)
+                            } catch (_: IllegalArgumentException) {
+                                Toast.makeText(context, R.string.kuan_source_open_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                     ReplyDetail.IMAGES -> KuanWebIllustration(extraImages)
                     else -> ChainOfThought(
                         steps = stepsToShow,
@@ -172,18 +183,11 @@ internal fun ChatReplyActivity(
 }
 
 @Composable
-private fun ReplySourceRow(number: Int, link: UIMessageAnnotation.UrlCitation) {
-    val handler = LocalUriHandler.current
-    val context = LocalContext.current
+private fun ReplySourceRow(number: Int, link: UIMessageAnnotation.UrlCitation, open: () -> Unit) {
     val host = link.url.toHttpUrlOrNull()?.host
     Column(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
-            try {
-                handler.openUri(link.url)
-            } catch (_: IllegalArgumentException) {
-                Toast.makeText(context, R.string.kuan_source_open_failed, Toast.LENGTH_SHORT).show()
-            }
-        }.padding(horizontal = 4.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = open)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Text("$number. ${link.title}", style = MaterialTheme.typography.bodyMedium,
