@@ -174,6 +174,38 @@ const presentation = (components, anchors = [], references = []) => ({
   version: 1, source: 'chatgpt', message_id: 'message-1', revision: 1, components, anchors, references,
 });
 
+test('source rows accept untitled and bare destinations without collecting ordinary prose links', () => {
+  const raw = 'Before [ordinary](https://example.com/ordinary).\r\n\r\n**Sources**:\r\n'
+    + '1. [](https://example.com/direct?q=a&b=c#section)\r\n'
+    + '- <https://example.org/bare>\r\n'
+    + '[`Official` guide](https://example.net/wiki/Name_(term) "Page")\r\n'
+    + '\r\nAfter.\r\n\r\n```md\r\nReferences:\r\n- https://example.com/example\r\n```';
+  const result = project(raw, {}, false, true);
+  assert.deepEqual(result.links, [
+    { title: '', url: 'https://example.com/direct?q=a&b=c#section' },
+    { title: '', url: 'https://example.org/bare' },
+    { title: '`Official` guide', url: 'https://example.net/wiki/Name_(term)' },
+  ]);
+  assert.match(result.text, /ordinary.*\n\nAfter\./u);
+  assert.match(result.text, /```md\r\nReferences:\r\n- https:\/\/example\.com\/example\r\n```/u);
+  assert.equal(result.history, raw);
+});
+
+test('inline and anchored footnotes populate one source list without empty cards', () => {
+  const url = 'https://example.com/inline?a=1#article';
+  const input = 'Opening ' + wire('cite', 'turn9search0') + '\n\n' + wire('sources_footnote', JSON.stringify({
+    sources: [{ url, label: 'Inline source' }, { url: 'https://example.com/private?sig=hidden' }, { ref_id: 'missing' }],
+  })) + '\n\n\uE000DIL1\uE001\n\nEnding';
+  const result = project(input, {}, false, false, [], presentation([
+    { id: 'notes', kind: 'sources_footnote', sources: [{ url }] },
+    { kind: 'Link', url: 'https://example.org/page', label: 'Public page' },
+  ], [{ slot_id: 'DIL1', component_id: 'notes' }]));
+  assert.deepEqual(result.links, [{ url, title: 'Inline source' }, { url: 'https://example.org/page', title: 'Public page' }]);
+  assert.deepEqual(result.blocks, []);
+  assert.match(result.text, /Opening\s+Ending/u);
+  assert.doesNotMatch(result.text, /turn9search0|DIL1|hidden/u);
+});
+
 test('form selections survive the removal of reference and widget metadata', () => {
   const form = '<box><title>Language?</title>{@body const [a,setA]=DIL.useState("Kotlin")}'
     + '<select value={a} onChange={setA}><option>Kotlin</option><option>Java</option></select>'

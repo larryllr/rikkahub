@@ -25,6 +25,7 @@ private const val STABLE_FORMS = "kuan:stable_forms"
 private const val HISTORY = "kuan:form_history"
 private const val PROJECTED = "kuan:presentation_v2"
 private const val LAYOUT_PROJECTED = "kuan:layout_v2"
+private const val SOURCES_PROJECTED = "kuan:sources_v2"
 private const val INLINE_IMAGES = "kuan:inline_images"
 internal const val KUAN_NATIVE_MARKDOWN = "kuan:native_markdown"
 internal const val MAX_PRESENTATION = 256 * 1024
@@ -50,7 +51,7 @@ internal class KuanPresentationPreview(private val context: Context) {
             if (part.text.isEmpty() && part.metadata?.obj(KUAN_WEB_PRESENTATION) != null) return@mapIndexedNotNull null
             val snapshot = part.metadata?.string(KUAN_WEB_MESSAGE_ID)?.let(snapshots::get)
             val rich = part.text.hasKuanMarkup(streaming = true)
-            if (!rich && snapshot == null) return@mapIndexedNotNull part
+            if (!rich && snapshot == null) return@mapIndexedNotNull part.withoutKuanWritingDelimiters(streaming = true)
             val now = SystemClock.elapsedRealtime()
             val previous = projections[index]?.takeIf { it.snapshot == snapshot && part.text.startsWith(it.source) }
             when {
@@ -59,7 +60,7 @@ internal class KuanPresentationPreview(private val context: Context) {
                 else -> {
                     val parsed = projectKuanPresentation(context, part.text, streaming = true, plain = !rich, presentation = snapshot)
                     val visible = part.copy(text = parsed?.string("text") ?: fallbackKuanProse(part.text),
-                        metadata = part.withRichBlocks(parsed))
+                        metadata = part.withRichBlocks(parsed)).withoutKuanWritingDelimiters(streaming = true)
                     projections[index] = Projection(part.text, snapshot, visible, now)
                     visible
                 }
@@ -84,10 +85,14 @@ private fun String.hasVisibleKuanToken(pattern: Regex): Boolean {
 private fun String.hasVisibleKuanTag() = hasVisibleKuanToken(kuanPresentationTag)
 
 private fun UIMessagePart.Text.needsProjection(): Boolean {
+    if (text.hasKuanWriting()) return true
     val meta = metadata
     if (meta?.flag(PROJECTED) == true) {
         return legacyFormSource() != null || text.hasVisibleKuanToken(kuanPresentationControl) ||
-            (meta.flag(LAYOUT_PROJECTED) != true && text.hasVisibleKuanTag())
+            (meta.flag(LAYOUT_PROJECTED) != true && text.hasVisibleKuanTag()) ||
+            (meta.flag(SOURCES_PROJECTED) != true && sequenceOf(text, meta.string(HISTORY)).any {
+                it != null && it.length <= MAX_PRESENTATION && sourceHeading.containsMatchIn(it)
+            })
     }
     return kuanFormSource() != null || nativeMarkdown() != null || meta?.obj(KUAN_WEB_PRESENTATION) != null || text.hasKuanMarkup() ||
         text.length <= MAX_PRESENTATION && sourceHeading.containsMatchIn(text)
@@ -135,7 +140,7 @@ internal suspend fun finishKuanPresentation(context: Context, message: UIMessage
         val previouslyProjected = part.metadata?.flag(PROJECTED) == true
         val raw = if (previouslyProjected) part.text else part.kuanFormSource() ?: part.text
         val native = snapshot.takeIf { index == target }
-        var source = if (native != null && raw.length <= MAX_PRESENTATION && !raw.hasKuanMarkup() &&
+        var source = if (native != null && raw.length <= MAX_PRESENTATION && !raw.hasKuanMarkup() && !raw.hasKuanWriting() &&
             !(native.length < raw.length && raw.startsWith(native))) native else raw
         val rich = source.hasKuanMarkup()
         var display = if (rich || presentation != null || sourceHeading.containsMatchIn(source)) {
@@ -151,11 +156,17 @@ internal suspend fun finishKuanPresentation(context: Context, message: UIMessage
         }
         val text = display?.string("text") ?: if (rich) fallbackKuanProse(source) else source
         val groups = display?.array("groups").orEmpty()
-        val history = part.metadata?.string(HISTORY)?.takeUnless { it.hasVisibleKuanToken(kuanPresentationControl) }
-            ?: display?.string("history")
+        val storedHistory = part.metadata?.string(HISTORY)
+        val history = (storedHistory?.takeUnless { it.hasVisibleKuanToken(kuanPresentationControl) }
+            ?: display?.string("history"))?.kuanWritingBody()
         citations += display?.array("links").orEmpty().mapNotNull { readKuanCitation(it) }
-        if (native != null && native != source && sourceHeading.containsMatchIn(native)) {
-            citations += projectKuanPresentation(context, native, plain = true)?.array("links").orEmpty().mapNotNull { readKuanCitation(it) }
+        // A snapshot can omit the stream's source appendix. Old replies can retain it only in history.
+        val alternateSources = listOfNotNull(raw, native, storedHistory).distinct().filter {
+            it != source && it.length <= MAX_PRESENTATION && sourceHeading.containsMatchIn(it)
+        }
+        for (alternate in alternateSources) {
+            citations += projectKuanPresentation(context, alternate, plain = true)
+                ?.array("links").orEmpty().mapNotNull { readKuanCitation(it) }
         }
         val metadata = part.metadata.orEmpty().toMutableMap()
         metadata.remove(KUAN_NATIVE_MARKDOWN)
@@ -164,6 +175,7 @@ internal suspend fun finishKuanPresentation(context: Context, message: UIMessage
         metadata.remove(HISTORY)
         metadata[PROJECTED] = JsonPrimitive(true)
         metadata[LAYOUT_PROJECTED] = JsonPrimitive(true)
+        metadata[SOURCES_PROJECTED] = JsonPrimitive(true)
         display?.array("inlineImages")?.takeIf { it.isNotEmpty() }?.let { inserted ->
             metadata[INLINE_IMAGES] = JsonArray((part.metadata?.array(INLINE_IMAGES).orEmpty() + inserted).distinct().take(16))
         }
@@ -185,11 +197,9 @@ internal suspend fun finishKuanPresentation(context: Context, message: UIMessage
             }
         }
         if (history != null && history != text) metadata[HISTORY] = JsonPrimitive(history)
-        part.copy(text = text, metadata = JsonObject(metadata))
+        part.copy(text = text, metadata = JsonObject(metadata)).withoutKuanWritingDelimiters()
     }
-    return message.copy(parts = projectedParts, annotations = citations.distinctBy {
-        (it as? UIMessageAnnotation.UrlCitation)?.let { citation -> citation.url.toHttpUrlOrNull()?.toString() ?: citation.url } ?: it
-    })
+    return message.copy(parts = projectedParts, annotations = citations.kuanCitations())
 }
 
 private val projectionWhitespace = Regex("\\s+")
@@ -211,7 +221,8 @@ private fun List<UIMessagePart>.joinSplitKuanPresentation(withImages: Boolean): 
     val hasImageAnchor = imageMarker.containsMatchIn(joined) || withImages && any {
         it is UIMessagePart.Text && it.nativeMarkdown()?.let(imageMarker::containsMatchIn) == true
     }
-    if (!hasImageAnchor && !joined.hasVisibleKuanTag() && !joined.hasVisibleKuanToken(kuanPresentationControl)) return this
+    if (!hasImageAnchor && !joined.hasVisibleKuanTag() && !joined.hasVisibleKuanToken(kuanPresentationControl) &&
+        !joined.hasKuanWriting() && !sourceHeading.containsMatchIn(joined)) return this
     var replaced = false
     return mapNotNull { part ->
         if (part !is UIMessagePart.Text || part.text.isEmpty()) part
@@ -258,12 +269,28 @@ internal fun readKuanCitation(value: JsonElement, native: Boolean = false): UIMe
     val row = value as? JsonObject ?: return null
     val raw = row.string("url")
     val url = (if (native) publicKuanPresentationUrl(raw)?.toHttpUrlOrNull() else kuanPresentationUrl(raw)) ?: return null
-    val title = row.string("title").orEmpty().filterNot(Char::isISOControl).trim().take(500).ifBlank { url.host }
+    val title = (row.string("title")?.takeUnless { it.isBlank() } ?: row.string("label")).citationTitle(url.host)
     return UIMessageAnnotation.UrlCitation(title = title, url = url.toString())
 }
 
+private fun String?.citationTitle(host: String) = orEmpty().filterNot(Char::isISOControl).trim().take(500)
+    .takeIf { title -> title.any { !it.isWhitespace() && Character.getType(it) != Character.FORMAT.toInt() } } ?: host
+
+internal fun Iterable<UIMessageAnnotation>.kuanCitations(): List<UIMessageAnnotation.UrlCitation> {
+    val links = linkedMapOf<String, UIMessageAnnotation.UrlCitation>()
+    for (citation in filterIsInstance<UIMessageAnnotation.UrlCitation>()) {
+        val url = kuanPresentationUrl(citation.url) ?: continue
+        val target = url.toString()
+        val title = citation.title.citationTitle(url.host)
+        if (links[target]?.title.let { it == null || it == url.host }) {
+            links[target] = citation.copy(title = title, url = target)
+        }
+    }
+    return links.values.toList()
+}
+
 private fun kuanPresentationUrl(raw: String?) =
-    raw?.takeIf { it.length in 1..8192 && it.none { ch -> ch <= '\u001f' || ch == '\\' } }
+    raw?.takeIf { it.length in 1..8192 && it.none { ch -> ch.isISOControl() || ch == '\\' } }
         ?.toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
 
 internal fun publicKuanPresentationUrl(raw: String?): String? {

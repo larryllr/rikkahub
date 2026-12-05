@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $stageRoot = [IO.Path]::GetFullPath($Stage)
-$version = '2.0.12'
-$code = 15
+$version = '2.0.13'
+$code = 16
 $package = 'com.kuanapi.app.nativepreview'
 $origin = 'https://kuanapi.kuankuan.de5.net/downloads/mobile-native'
 $certificate = '184f05de36ac9a6e5807f26bef7f848f1b65f849058d461b234da42c4e7ecf59'
@@ -83,7 +83,7 @@ $hashes | Set-Content -Encoding ascii -LiteralPath (Join-Path $release 'SHA256SU
     version = $version
     versionCode = $code
     publishedAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-    changelog = 'Recover stalled chat submissions and resume queued messages after reconnecting.'
+    changelog = 'Render writing drafts without protocol markers and restore clickable source links in new and saved replies.'
     source_url = "https://github.com/larryllr/rikkahub/tree/kuanapi-v$version"
     source_commit = $sourceCommit
     downloads = @($downloads)

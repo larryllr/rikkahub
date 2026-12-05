@@ -1,9 +1,12 @@
 package me.rerere.rikkahub.ui.components.message
 
+import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -27,10 +30,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withLink
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -43,6 +47,7 @@ import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.kuan.KuanWebImage
+import me.rerere.rikkahub.data.kuan.kuanCitations
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.ui.components.Tooltip
@@ -72,13 +77,7 @@ internal fun ChatReplyActivity(
     onToolAnswer: ((String, String) -> Unit)? = null,
 ) {
     val grouped = remember(steps) { steps.groupBy { it.detail() } }
-    val links = remember(annotations) {
-        annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().mapNotNull { citation ->
-            val uri = citation.url.toHttpUrlOrNull()
-                ?.takeIf { it.username.isEmpty() && it.password.isEmpty() } ?: return@mapNotNull null
-            citation.copy(title = citation.title.ifBlank { uri.host }, url = uri.toString())
-        }.distinctBy { it.url }
-    }
+    val links = remember(annotations) { annotations.kuanCitations() }
     if (grouped.isEmpty() && links.isEmpty() && extraImages.isEmpty()) return
     var selected by remember { mutableStateOf<ReplyDetail?>(null) }
     val waiting = grouped[ReplyDetail.TOOLS].orEmpty().any { it is ThinkingStep.ToolStep && it.tool.isPending }
@@ -109,7 +108,7 @@ internal fun ChatReplyActivity(
         }
     }
 
-    selected?.let { detail ->
+    selected?.takeUnless { it == ReplyDetail.SOURCES && links.isEmpty() }?.let { detail ->
         val stepsToShow = grouped[detail].orEmpty().let { steps ->
             if (detail != ReplyDetail.TOOLS || !waiting) steps
             else steps.partition { it is ThinkingStep.ToolStep && it.tool.isPending }.let { (pending, rest) -> pending + rest }
@@ -140,16 +139,7 @@ internal fun ChatReplyActivity(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (detail) {
-                    ReplyDetail.SOURCES -> links.forEachIndexed { index, link ->
-                        Text(
-                            text = buildAnnotatedString {
-                                append("${index + 1}. ")
-                                withLink(LinkAnnotation.Url(link.url)) { append(link.title) }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                    ReplyDetail.SOURCES -> links.forEachIndexed { index, link -> ReplySourceRow(index + 1, link) }
                     ReplyDetail.IMAGES -> KuanWebIllustration(extraImages)
                     else -> ChainOfThought(
                         steps = stepsToShow,
@@ -177,6 +167,30 @@ internal fun ChatReplyActivity(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReplySourceRow(number: Int, link: UIMessageAnnotation.UrlCitation) {
+    val handler = LocalUriHandler.current
+    val context = LocalContext.current
+    val host = link.url.toHttpUrlOrNull()?.host
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
+            try {
+                handler.openUri(link.url)
+            } catch (_: IllegalArgumentException) {
+                Toast.makeText(context, R.string.kuan_source_open_failed, Toast.LENGTH_SHORT).show()
+            }
+        }.padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("$number. ${link.title}", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (host != null && host != link.title) {
+            Text(host, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

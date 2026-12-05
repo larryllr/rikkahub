@@ -86,6 +86,7 @@
   <string name="kuan_reply_tools">工具过程</string>
   <string name="kuan_reply_pending">工具等待你的操作</string>
   <string name="kuan_reply_close_details">关闭详情</string>
+  <string name="kuan_source_open_failed">无法打开此来源链接。</string>
   <string name="kuan_web_opening">正在读取网页</string>
   <string name="kuan_web_opened">已读取网页</string>
   <string name="kuan_web_open_failed">未能读取网页</string>

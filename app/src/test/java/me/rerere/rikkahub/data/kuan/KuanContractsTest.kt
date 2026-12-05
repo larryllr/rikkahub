@@ -157,10 +157,11 @@ class KuanContractsTest {
         ).isEmpty())
         assertTrue(decoder.accept(
             """{"id":"x","choices":[{"delta":{"kuan_native_presentation":{"source":"chatgpt","version":1,"message_id":"answer","components":[
-                {"id":"one","kind":"Cite","sources":[{"url":"https://example.com/doc","title":"Source"},
+                {"id":"one","kind":"sources_footnote","sources":[{"url":"https://example.com/doc","title":"Source"},
                     {"url":"https://private.example.com/?access_token=redacted","title":"Not public"},
                     {"url":"https://127.0.0.1/","title":"Not public"},
-                    {"url":"https://example.com/doc","title":"Duplicate"}]}]}}}]}""".replace("\n", ""),
+                    {"url":"https://example.com/doc","title":"Duplicate"}]}],
+                "references":[{"url":"https://example.com/doc"},{"url":"https://example.org/further","label":"More"}]}}}]}""".replace("\n", ""),
         ).isEmpty())
         decoder.accept("""{"id":"x","choices":[{"finish_reason":"stop","delta":{}}]}""")
         val terminal = decoder.accept("[DONE]")
@@ -169,7 +170,8 @@ class KuanContractsTest {
             terminal.filterIsInstance<StreamChunk.TextStart>().single().metadata?.string(KUAN_NATIVE_MARKDOWN),
         )
         assertEquals(
-            listOf(UIMessageAnnotation.UrlCitation("Source", "https://example.com/doc")),
+            listOf(UIMessageAnnotation.UrlCitation("Source", "https://example.com/doc"),
+                UIMessageAnnotation.UrlCitation("More", "https://example.org/further")),
             terminal.filterIsInstance<StreamChunk.Annotations>().single().annotations,
         )
         assertTrue(terminal.none { it is StreamChunk.TextDelta })

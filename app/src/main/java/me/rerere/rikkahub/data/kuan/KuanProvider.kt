@@ -300,11 +300,12 @@ private class KuanNativeReply {
             if (snapshot.string("source") != "chatgpt" || snapshot.int("version") != 1) return@let
             val key = snapshot.replyId() ?: return@let
             if (id != null && id != key) return@let
+            if (snapshot.toString().length > MAX_RICH_SNAPSHOT) return emptyList()
             val revision = snapshot.long("revision")
             if (revision != null) {
-                if (revision < 0 || revision <= (revisions[key] ?: -1) || key !in revisions && revisions.size >= 8 ||
-                    snapshot.toString().length > MAX_RICH_SNAPSHOT) return emptyList()
+                if (revision < 0 || revision <= (revisions[key] ?: -1) || key !in revisions && revisions.size >= 8) return emptyList()
                 revisions[key] = revision
+                if (sources?.first == key) sources = null
                 // Old query-tag snapshots can coexist with the revisioned
                 // envelope. They never participate in binding DIL slots.
                 if (snapshot.array("anchors").isNullOrEmpty()) {
@@ -317,10 +318,15 @@ private class KuanNativeReply {
                     }))
                 }))
             }
-            val references = snapshot.array("components").orEmpty().asSequence().take(96)
-                .filterIsInstance<JsonObject>().filter { it.string("kind") == "Cite" }
-                .flatMap { it.array("sources").orEmpty().asSequence().take(32) }
-                .mapNotNull { readKuanCitation(it, native = true) }.distinctBy { it.url }.take(128).toList()
+            if (key in revisions) return emptyList()
+            val components = snapshot.array("components").orEmpty().asSequence().take(96)
+                .filterIsInstance<JsonObject>()
+                .filter { it.string("kind") in legacyCitationKinds }
+            val rows = snapshot.array("references").orEmpty().asSequence().take(128) + components.flatMap {
+                sequenceOf(it) + it.array("sources").orEmpty().asSequence().take(32) +
+                    it.array("links").orEmpty().asSequence().take(32)
+            }
+            val references = rows.mapNotNull { readKuanCitation(it, native = true) }.toList().kuanCitations().take(128)
             sources = key to references
             cards = key to snapshot.nativeWebCards()
         }
@@ -349,3 +355,6 @@ private class KuanNativeReply {
 
     private fun JsonObject.replyId() = string("message_id")?.kuanWebMessageId()
 }
+
+private val legacyCitationKinds = setOf("Cite", "Link", "sources_footnote", "citations", "title_citation", "grouped_webpages",
+    "webpage", "webpage_extended", "mcp_source")

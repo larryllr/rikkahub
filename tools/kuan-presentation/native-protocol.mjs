@@ -89,7 +89,7 @@ function sources(value) {
     const url = publicNativeURL(item?.url);
     const file = fileURL(item?.file_url);
     if (!url && !file) return [];
-    return [{ ref_id: id(item.ref_id), url: url || file, title: label(item.title), file: !!file,
+    return [{ ref_id: id(item.ref_id), url: url || file, title: label(item.title) || label(item.label), file: !url && !!file,
       number: Number.isSafeInteger(item.number) && item.number > 0 && item.number <= 999 ? item.number : 0 }];
   });
 }
@@ -148,15 +148,15 @@ const payloadSlot = value => typeof value?.slot_id === 'string' && slotPattern.t
 export function nativeProtocol(presentation, streaming, legacyImages = []) {
   const isNative = presentation?.version === 1 && presentation.source === 'chatgpt'
     && typeof presentation.message_id === 'string' && presentation.message_id.length > 0 && presentation.message_id.length <= 128;
-  const rows = isNative ? list(presentation.components, MAX_BLOCKS).filter(row => id(row?.id)) : [];
-  const components = indexUnique(rows, row => row.id);
+  const rows = isNative ? list(presentation.components, MAX_BLOCKS) : [];
+  const components = indexUnique(rows, row => id(row?.id));
   const bindings = isNative ? list(presentation.anchors, MAX_BLOCKS).flatMap(row => {
     const slot = payloadSlot(row), component = id(row?.component_id);
     return slot && component ? [{ slot_id: slot, component_id: component }] : [];
   }) : [];
   const slots = indexUnique(bindings, row => row.slot_id);
   const refs = [...sources(isNative ? presentation.references : null), ...rows.flatMap(row => {
-    const kind = canonicalKind(row.kind);
+    const kind = canonicalKind(row?.kind);
     return kind === 'cite' || kinds.get(kind) === 'links'
       ? [...sources(row.sources), ...sources(row.links), ...sources([{ url: row.url, title: row.label }])]
       : [];
@@ -174,8 +174,19 @@ export function nativeProtocol(presentation, streaming, legacyImages = []) {
   }
   let next = 1;
   const unavailable = new Set();
+  const links = new Map();
+  const collectLinks = rows => {
+    for (const row of rows) {
+      if (!row.file && (links.has(row.url) || links.size < 128) && !links.get(row.url)?.title) links.set(row.url, row);
+    }
+  };
+  collectLinks(refs);
   const blocks = [];
   const add = (value, type) => {
+    if (['sources_footnote', 'citations'].includes(canonicalKind(value?.kind || type))) {
+      collectLinks(sources(value?.links ?? value?.sources));
+      return '';
+    }
     const block = component(value, type, streaming);
     if (!block || blocks.length >= MAX_BLOCKS) return '';
     return '\n\n\uE100KUAN_BLOCK_' + (blocks.push(block) - 1) + '\uE101\n\n';
@@ -201,6 +212,10 @@ export function nativeProtocol(presentation, streaming, legacyImages = []) {
     }
     if (kind === 'dil') return add(forSlot(slot), kind);
     const data = wirePayload(body);
+    if (kind === 'sources_footnote' || kind === 'citations') {
+      collectLinks(sources(Array.isArray(data) ? data : data?.sources ?? data?.links ?? data?.items));
+      return '';
+    }
     if (kind === 'url') {
       const [text, target] = body.split(wireReferenceSeparator);
       const url = publicNativeURL(target), title = label(text);
@@ -271,9 +286,5 @@ export function nativeProtocol(presentation, streaming, legacyImages = []) {
     }
     return { text: text + value.slice(cursor), blocks: placed };
   };
-  const links = new Map();
-  for (const row of refs) {
-    if (!row.file && !links.get(row.url)?.title) links.set(row.url, row);
-  }
-  return { rewrite, extract, links: [...links.values()], unknown: () => [...unavailable] };
+  return { rewrite, extract, links: () => [...links.values()], unknown: () => [...unavailable] };
 }

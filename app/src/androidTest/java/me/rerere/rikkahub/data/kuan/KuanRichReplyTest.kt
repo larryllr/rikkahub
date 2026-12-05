@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -12,6 +13,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.providers.openai.OpenAIWire
 import me.rerere.ai.ui.StreamChunk
@@ -36,6 +39,49 @@ internal const val KUAN_TEST_IMAGE_PNG =
 class KuanRichReplyTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun writingDraftsRenderDuringStreamingAndWhenAnOlderConversationIsReopened() {
+        val template = "```md\n:::writing{variant=\"standard\" id=\"example\"}\nLiteral example\n:::\n```"
+        val first = "## First draft\n:::writing{variant=\"standard\" id=\"61382\"}\nFirst paragraph.\n\n$template\n:::\n"
+        val second = "## Second draft\n:::writing{variant=\"email\" id=\"61383\"}\nSecond paragraph.\n:::\nFinal note."
+        val raw = first + second
+        fun message(text: String, meta: JsonObject? = null) = UIMessage(role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text(text, meta)))
+        val finished = runBlocking {
+            val preview = KuanPresentationPreview(context)
+            val partial = preview.render(message(first + "## Second draft\n:::writ"))
+            assertFalse((partial.parts.single() as UIMessagePart.Text).text.endsWith(":::writ"))
+            val live = preview.render(message(raw))
+            val stored = message(raw, buildJsonObject {
+                put("kuan:presentation_v2", true)
+                put("kuan:layout_v2", true)
+                put("kuan:form_history", raw)
+            })
+            val reopened = finishKuanPresentation(context, stored)
+            val reply = reopened.parts.single() as UIMessagePart.Text
+            assertEquals((live.parts.single() as UIMessagePart.Text).text, reply.text)
+            assertEquals(reply.text, (reopened.withKuanQuestionHistory().parts.single() as UIMessagePart.Text).text)
+            assertTrue(template in reply.text)
+            assertFalse("61382" in reply.text || "61383" in reply.text)
+            assertEquals(reopened, finishKuanPresentation(context, reopened))
+            reopened
+        }
+        // The literal sample is intentionally kept above. Use prose only for viewport assertions.
+        val visible = (finished.parts.single() as UIMessagePart.Text).let { it.copy(text = it.text.replace(template, "")) }
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSettings provides Settings()) {
+                    MessagePartsBlock(assistant = null, role = MessageRole.ASSISTANT, model = null,
+                        parts = listOf(visible), annotations = finished.annotations, loading = false)
+                }
+            }
+        }
+        for (text in listOf("First draft", "First paragraph.", "Second draft", "Second paragraph.", "Final note.")) {
+            compose.onNodeWithText(text, substring = true).assertIsDisplayed()
+        }
+        assertTrue(compose.onAllNodesWithText(":::writing", substring = true).fetchSemanticsNodes().isEmpty())
+    }
 
     @Test
     fun partialMarkdownAndRichStateSurviveReplayAndHistory() = runBlocking {
@@ -142,5 +188,24 @@ class KuanRichReplyTest {
         assertEquals("unavailable", part.kuanRichBlocks().single().string("status"))
         assertFalse(part.text.contains("DIL1"))
         assertTrue(part.text.contains("After."))
+    }
+
+    @Test
+    fun removingWritingBoundariesPreservesExistingRichCardPositions() = runBlocking {
+        val before = "Intro.\n\n:::writing{variant=\"standard\"}\nDraft before the chart.\n"
+        val after = "Draft after the chart.\n:::\n\nEnd."
+        val block = KuanJson.parseToJsonElement("""[{"type":"chart","offset":${before.length}}]""")
+        val old = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Text(before + after, buildJsonObject {
+                put("kuan:presentation_v2", true)
+                put("kuan:layout_v2", true)
+                put(KUAN_RICH_BLOCKS, block)
+            }),
+        ))
+        val part = finishKuanPresentation(context, old).parts.single() as UIMessagePart.Text
+        val offset = requireNotNull(part.kuanRichBlocks().single().int("offset"))
+        assertTrue(part.text.substring(0, offset).endsWith("Draft before the chart.\n"))
+        assertTrue(part.text.substring(offset).startsWith("Draft after the chart."))
+        assertFalse(":::" in part.text)
     }
 }

@@ -28,6 +28,6 @@ export function project(source, selections = {}, streaming = false, plain = fals
   const history = streaming ? null : plain ? source : protocol.extract(
     fullLayout ? normalizeKuanRichHistoryText(input) : visible,
   ).text;
-  const links = [...section.links, ...protocol.links.map(({ url, title }) => ({ url, title }))];
+  const links = [...section.links, ...protocol.links().map(({ url, title }) => ({ url, title }))];
   return { text, blocks, groups, history, links, inlineImages: inlineImages(text), unknown: protocol.unknown() };
 }

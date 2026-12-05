@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.kuan
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -165,5 +168,37 @@ class KuanFollowUpsTest {
         val full = "Keep the beginning and all of the ending."
         val plain = finishKuanPresentation(context, message.copy(parts = listOf(UIMessagePart.Text(full), prefix)))
         assertEquals(full, (plain.parts.single() as UIMessagePart.Text).text)
+    }
+
+    @Test
+    fun sourceAppendixSurvivesTerminalMarkdownAndRowsOpenTheirExactDestination() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = "https://example.org/article?q=a%26b#method"
+        val listed = "https://example.net/source"
+        val terminal = UIMessagePart.Text("", buildJsonObject {
+            put(KUAN_NATIVE_MARKDOWN, "### Final summary\nThe other version.")
+        })
+        val raw = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Text("Original answer.\n\nSources:\n- []($source)\n- <$listed>"), terminal,
+        ), annotations = listOf(UIMessageAnnotation.UrlCitation("\u200B", source)))
+        val finished = runBlocking { finishKuanPresentation(context, raw) }
+        assertEquals("### Final summary\nThe other version.", (finished.parts.single() as UIMessagePart.Text).text)
+        assertEquals(listOf(UIMessageAnnotation.UrlCitation("example.org", source),
+            UIMessageAnnotation.UrlCitation("example.net", listed)), finished.annotations)
+        val opened = AtomicReference<String?>(null)
+        val handler = object : UriHandler { override fun openUri(uri: String) { opened.set(uri) } }
+        val stored = KuanJson.decodeFromString<UIMessage>(KuanJson.encodeToString(UIMessage.serializer(), finished))
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalUriHandler provides handler) {
+                    ChatReplyActivity(emptyList(), stored.annotations + UIMessageAnnotation.UrlCitation("", "turn0search9"))
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.citations_count, 2)).performClick()
+        compose.onNodeWithText("1. example.org").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(source, opened.get()) }
+        compose.onNodeWithText("2. example.net").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listed, opened.get()) }
     }
 }

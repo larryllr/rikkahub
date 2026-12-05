@@ -867,7 +867,9 @@ export function splitKuanRichCitationSection(value) {
   const masked = maskCode(original, false);
   const source = masked.masked;
   const header = /(?:^|\n)[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:\*\*|__)?(?:来源|参考来源|参考资料|参考链接|参考文献|引用来源|sources?|references?|citations?)[：:]?(?:\*\*|__)?[：:]?[ \t]*(?:#+[ \t]*)?\r?\n(?:[ \t]*\r?\n)?/giu;
-  const entry = /^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+\[((?:\\.|[^\]\\\r\n]){1,500})\]\((?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/[^\s<>]+?))(?:[ \t]+"[^"\r\n]*")?\)[ \t]*\r?(?:\n|$)$/iu;
+  const marker = /^[ \t]{0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?/u;
+  const entry = /^\[((?:\\.|[^\]\\\r\n]){0,500})\]\((?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/[^\s<>]+?))(?:[ \t]+"[^"\r\n]*")?\)$/iu;
+  const bare = /^(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/[^<>\s]+))$/iu;
   const ranges = [], links = [], blocks = [];
   for (const match of source.matchAll(header)) {
     const start = match.index + match[0].length;
@@ -876,14 +878,15 @@ export function splitKuanRichCitationSection(value) {
     const lines = /[^\n]*(?:\n|$)/gu;
     lines.lastIndex = start;
     for (let line; (line = lines.exec(source)) && line[0];) {
-      const link = entry.exec(line[0]);
-      if (!link || links.length >= 128) break;
-      const url = link[2] || link[3];
-      if (url.includes('\\') || url.includes('\uE100')) break;
+      const row = line[0].replace(marker, '').replace(/[ \t\r\n]+$/u, '');
+      const link = entry.exec(row), address = link ? null : bare.exec(row);
+      if ((!link && !address) || links.length >= 128) break;
+      const url = link ? link[2] || link[3] : address[1] || address[2];
+      if (url.length > 8192 || /[\u0000-\u001f\u007f\\\uE000-\uF8FF]/u.test(url)) break;
       // Reject an incomplete Markdown destination while the reply is streaming.
       let depth = 0;
-      if (!link[2] && [...url].some(char => char === '(' ? (++depth, false) : char === ')' && --depth < 0) || depth !== 0) break;
-      links.push({ title: masked.restore(link[1]).replace(/\\([\[\]\\])/gu, '$1'), url });
+      if (link && !link[2] && ([...url].some(char => char === '(' ? (++depth, false) : char === ')' && --depth < 0) || depth !== 0)) break;
+      links.push({ title: masked.restore(link?.[1] || '').replace(/\\([\[\]\\])/gu, '$1'), url });
       end = lines.lastIndex;
     }
     if (links.length === at) continue;

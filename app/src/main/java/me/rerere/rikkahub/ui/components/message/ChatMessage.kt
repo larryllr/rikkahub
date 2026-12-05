@@ -64,6 +64,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
+import me.rerere.ai.ui.webSearchPresentation
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
@@ -81,6 +82,7 @@ import me.rerere.rikkahub.data.kuan.kuanRichImages
 import me.rerere.rikkahub.data.kuan.needsKuanPresentation
 import me.rerere.rikkahub.data.kuan.webCards
 import me.rerere.rikkahub.data.kuan.withKuanQuestionHistory
+import me.rerere.rikkahub.data.kuan.withoutKuanWritingDelimiters
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
@@ -129,7 +131,11 @@ fun ChatMessage(
 ) {
     val stored = node.messages[node.selectIndex]
     val context = LocalContext.current
-    var message by remember(stored, loading) { mutableStateOf(stored) }
+    var message by remember(stored, loading) {
+        mutableStateOf(if (loading || stored.role != MessageRole.ASSISTANT) stored else stored.copy(
+            parts = stored.parts.map { (it as? UIMessagePart.Text)?.withoutKuanWritingDelimiters() ?: it },
+        ))
+    }
     if (!loading && remember(stored) { stored.needsKuanPresentation() }) {
         LaunchedEffect(stored, context) { message = finishKuanPresentation(context, stored) }
     }
@@ -389,8 +395,11 @@ internal fun MessagePartsBlock(
     val markdownImages = remember(inline) {
         inline.mapKeys { (url, _) -> url.replace("(", "%28").replace(")", "%29") }
     }
-    val allSources = remember(annotations, webCards) {
-        annotations + webCards.mapNotNull { card -> card.link?.let { UIMessageAnnotation.UrlCitation(card.title, it) } }
+    val allSources = remember(annotations, webCards, activity) {
+        annotations + webCards.mapNotNull { card -> card.link?.let { UIMessageAnnotation.UrlCitation(card.title, it) } } +
+            activity.filterIsInstance<ThinkingStep.ServerToolStep>().flatMap { step ->
+                step.tool.webSearchPresentation()?.sources.orEmpty().map { UIMessageAnnotation.UrlCitation(it.title, it.url) }
+            }
     }
     ChatReplyActivity(
         steps = activity,
