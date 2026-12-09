@@ -41,6 +41,10 @@
   <string name="kuan_job_retained">回复连接中断，原任务仍已保留。</string>
   <string name="kuan_job_ended">上一轮任务已结束，未收到完整回复。可以重新生成。</string>
   <string name="kuan_job_not_submitted">消息上传中断，服务器未收到这条消息。点重试可以重新发送。</string>
+  <string name="kuan_job_upstream_denied">服务器已收到请求，但模型服务拒绝了这次调用。</string>
+  <string name="kuan_job_no_account">此模型暂时没有可用的上游账号。</string>
+  <string name="kuan_job_upstream_busy">模型服务暂时繁忙，请稍后重试。</string>
+  <string name="kuan_job_input_limit">输入超出模型支持的大小。请缩短对话或减少附件后重试。</string>
   <string name="kuan_job_submitting">正在向服务器发送消息…</string>
   <string name="kuan_job_recover">恢复回复</string>
   <string name="kuan_job_stop">停止任务</string>

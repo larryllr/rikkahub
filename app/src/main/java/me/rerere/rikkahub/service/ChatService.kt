@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import me.rerere.rikkahub.data.kuan.KuanJobs
 import me.rerere.rikkahub.data.kuan.KuanJobRecord
 import me.rerere.rikkahub.data.kuan.KuanJobEnded
+import me.rerere.rikkahub.data.kuan.KuanJobFailure
 import me.rerere.rikkahub.data.kuan.KuanJobRecoveryNeeded
 import me.rerere.rikkahub.data.kuan.KuanProtocolError
 import me.rerere.rikkahub.data.kuan.kuanRoute
@@ -219,7 +220,14 @@ class ChatService internal constructor(
         val displayError = when (error) {
             is KuanJobRecoveryNeeded -> IllegalStateException(context.getString(R.string.kuan_job_retained), error)
             is KuanJobEnded -> IllegalStateException(context.getString(
-                if (error.state == "not_submitted") R.string.kuan_job_not_submitted else R.string.kuan_job_ended,
+                when {
+                    error.state == "not_submitted" -> R.string.kuan_job_not_submitted
+                    error.failure == KuanJobFailure.ACCESS_DENIED -> R.string.kuan_job_upstream_denied
+                    error.failure == KuanJobFailure.NO_ACCOUNT -> R.string.kuan_job_no_account
+                    error.failure == KuanJobFailure.OVERLOADED -> R.string.kuan_job_upstream_busy
+                    error.failure == KuanJobFailure.INPUT_TOO_LARGE -> R.string.kuan_job_input_limit
+                    else -> R.string.kuan_job_ended
+                },
             ), error)
             else -> error
         }

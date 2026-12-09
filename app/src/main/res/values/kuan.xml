@@ -41,6 +41,10 @@
   <string name="kuan_job_retained">The reply connection was interrupted. The original task is still saved.</string>
   <string name="kuan_job_ended">The previous task ended without a complete reply. You can try again.</string>
   <string name="kuan_job_not_submitted">The connection interrupted the upload. The server did not receive the message. Tap Retry to send it again.</string>
+  <string name="kuan_job_upstream_denied">The request reached the server, but the model provider denied it.</string>
+  <string name="kuan_job_no_account">No upstream account is currently available for this model.</string>
+  <string name="kuan_job_upstream_busy">The model provider is temporarily busy. Try again later.</string>
+  <string name="kuan_job_input_limit">The model rejected the request because the input was too large.</string>
   <string name="kuan_job_submitting">Sending message to server…</string>
   <string name="kuan_job_recover">Recover reply</string>
   <string name="kuan_job_stop">Stop task</string>

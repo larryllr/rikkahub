@@ -295,6 +295,97 @@ class KuanNativeContractTest {
     private fun missingJob(request: Request) = reply(request, 404, """{"code":404,"message":"Task not found","data":null}""")
 
     @Test
+    fun liveSnapshotsReconnectAtTheLastDeliveredEventWithoutSubmittingAgain() = runBlocking {
+        withTimeout(15_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val views = CopyOnWriteArrayList<Pair<String, Int>>()
+                val polls = CopyOnWriteArrayList<Int>()
+                val firstVisible = CompletableDeferred<Unit>()
+                val api = fixtureApi(fixture) { request ->
+                    val path = request.url.encodedPath
+                    val job = fixture.created
+                    val after = request.url.queryParameter("after")?.toInt()
+                    if (job == null || request.method != "GET" || after == null) null
+                    else if (path.endsWith("/events")) {
+                        assertEquals("text/event-stream", request.header("Accept"))
+                        assertEquals("identity", request.header("Accept-Encoding"))
+                        views += path to after
+                        if (after == 0) {
+                            // Deliver text while the task is running, then drop only this viewer.
+                            jobSse(request, fixture.receipt(job, "running", 1, listOf(fixture.event(1, fixture.delta("First ")))))
+                        } else {
+                            val done = """{"id":"fixture","choices":[{"delta":{},"finish_reason":"stop"}]}"""
+                            jobSse(request, fixture.receipt(job, "completed", 3, listOf(fixture.event(2, fixture.delta("second")), fixture.event(3, done))))
+                        }
+                    } else if (path.endsWith("/${job.string("client_job_id")}")) {
+                        runBlocking { withTimeout(2_000) { firstVisible.await() } }
+                        polls += after
+                        reply(request, 200, """{"code":0,"data":${fixture.receipt(job, "running", 1, emptyList())}}""")
+                    } else null
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val route = KuanRoute(checkNotNull(session.state.value.profile).scope, 1, KuanLane.WEB)
+                val jobs = KuanJobs(isolated, session, api)
+                val convo = Uuid.random()
+                val text = mutableListOf<String>()
+                jobs.start(route, "fixture-key-group-1", "chat_completions", jobParams(convo), buildJsonObject {}).collect {
+                    if (it is StreamChunk.TextDelta) {
+                        text += it.text
+                        if (it.text == "First ") firstVisible.complete(Unit)
+                    }
+                }
+                assertEquals(listOf("First ", "second"), text)
+                assertEquals(listOf(0, 1), views.map { it.second })
+                assertEquals(1, views.map { it.first }.distinct().size)
+                assertEquals(listOf(1), polls)
+                assertEquals(1, fixture.submits.get())
+                assertEquals(3L, jobs.pending(convo)?.cursor)
+            }
+        }
+    }
+
+    @Test
+    fun aProviderDenialBeforeTheTerminalSnapshotIsNotReportedAsADisconnect() = runBlocking {
+        withTimeout(15_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val views = AtomicInteger()
+                val api = fixtureApi(fixture) { request ->
+                    if (!request.url.encodedPath.endsWith("/events")) null else {
+                        views.incrementAndGet()
+                        val job = checkNotNull(fixture.created)
+                        val denied = fixture.event(1, """{"type":"error","error":{"code":"403","message":"Forbidden"}}""")
+                        jobSse(request, fixture.receipt(job, "running", 1, listOf(denied)),
+                            fixture.receipt(job, "failed", 1, emptyList()))
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val route = KuanRoute(checkNotNull(session.state.value.profile).scope, 1, KuanLane.WEB)
+                val jobs = KuanJobs(isolated, session, api)
+                val convo = Uuid.random()
+                val ended = runCatching {
+                    jobs.start(route, "fixture-key-group-1", "chat_completions", jobParams(convo), buildJsonObject {}).collect {}
+                }.exceptionOrNull() as? KuanJobEnded
+                assertEquals("failed", ended?.state)
+                assertEquals(KuanJobFailure.ACCESS_DENIED, ended?.failure)
+                assertNull(jobs.pending(convo))
+                assertEquals(1, views.get())
+                assertEquals(1, fixture.submits.get())
+            }
+        }
+    }
+
+    private fun jobSse(request: Request, vararg snapshots: JsonObject): Response {
+        val mime = "text/event-stream"
+        return reply(request, 200, "").newBuilder().header("Content-Type", mime)
+            .body(snapshots.joinToString("") { "event: snapshot\ndata: $it\n\n" }.toResponseBody(mime.toMediaType()))
+            .build()
+    }
+
+    @Test
     fun chatRecoversFrom401AfterSuccessfulTurnsWithoutSubmittingTheReplyTwice() = runBlocking {
         withTimeout(60_000) {
             isolatedSession { isolated, slot, scope ->
@@ -315,7 +406,8 @@ class KuanNativeContractTest {
                             uploadRejections.incrementAndGet()
                             reply(request, 401, """{"reason":"TOKEN_EXPIRED"}""")
                         }
-                        request.method == "GET" && path.startsWith("$KUAN_API/kuan/chat-jobs/") && fixture.submits.get() == 3 -> {
+                        request.method == "GET" && path.startsWith("$KUAN_API/kuan/chat-jobs/") &&
+                            !path.endsWith("/events") && fixture.submits.get() == 3 -> {
                             val cursor = request.url.queryParameter("after")
                             polls += path to cursor
                             if (cursor == "1" && request.header("Authorization") == "Bearer rotated-access-1") {
@@ -1101,6 +1193,8 @@ class KuanNativeContractTest {
                     submits.incrementAndGet()
                     ok(req, receipt(job, "queued", 0, emptyList()).toString(), 202)
                 }
+                path.startsWith("/api/v1/kuan/chat-jobs/") && path.endsWith("/events") ->
+                    response(req, 404, """{"code":404,"message":"Fixture legacy endpoint","data":null}""")
                 path.startsWith("/api/v1/kuan/chat-jobs/") -> {
                     check(auth == "Bearer $access")
                     val job = checkNotNull(created)
@@ -1134,7 +1228,7 @@ class KuanNativeContractTest {
             }
         }
 
-        private fun receipt(job: JsonObject, status: String, items: Int, events: List<JsonObject>) = buildJsonObject {
+        fun receipt(job: JsonObject, status: String, items: Int, events: List<JsonObject>) = buildJsonObject {
             put("id", job.string("client_job_id"))
             put("client_job_id", job.string("client_job_id"))
             put("conversation_id", job.string("conversation_id"))
@@ -1148,12 +1242,12 @@ class KuanNativeContractTest {
             put("events", JsonArray(events))
         }
 
-        private fun event(seq: Int, raw: String) = buildJsonObject {
+        fun event(seq: Int, raw: String) = buildJsonObject {
             put("seq", seq)
             put("protocol", "chat_completions")
             put("event", KuanJson.parseToJsonElement(raw))
         }
-        private fun delta(value: String) = """{"id":"fixture","choices":[{"delta":{"content":${JsonPrimitive(value)}}}]}"""
+        fun delta(value: String) = """{"id":"fixture","choices":[{"delta":{"content":${JsonPrimitive(value)}}}]}"""
         private fun read(req: Request) = KuanJson.parseToJsonElement(
             Buffer().also { req.body!!.writeTo(it) }.readUtf8(),
         ).asObject()

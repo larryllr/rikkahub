@@ -2,8 +2,7 @@ package me.rerere.rikkahub.data.kuan
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -13,7 +12,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
-import me.rerere.common.http.await
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.ConnectionPool
@@ -38,6 +38,8 @@ internal class KuanApi(
     val client: OkHttpClient = privateClient(),
     private val origin: HttpUrl = KUAN_ORIGIN.toHttpUrl(),
 ) {
+    private val reads by lazy { client.newBuilder().retryOnConnectionFailure(true).build() }
+
     private fun url(path: String): HttpUrl {
         require(path.startsWith("/") && !path.startsWith("//"))
         val target = requireNotNull(origin.resolve(path))
@@ -88,27 +90,37 @@ internal class KuanApi(
         limit: Long = 4L * 1024 * 1024,
         callTimeoutSeconds: Long? = null,
         freshConnection: Boolean = false,
-    ): JsonElement =
-        withContext(Dispatchers.IO) {
-            val transport = if (freshConnection) {
-                client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
-            } else client
-            val call = transport.newCall(request)
-            callTimeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
-            call.await().use { response ->
-                if (!response.isSuccessful) throw response.kuanHttpError()
-                val payload = response.kuanPayload(limit)
-                val status = payload?.int("code")
-                if (envelope && status != null && status != 0) {
-                    throw KuanHttpError(status.takeIf { it in 400..599 } ?: 502, payload.kuanErrorCode(), apiEnvelope = true)
-                }
-                if (payload == null) throw KuanProtocolError("Kuan API returned unreadable or oversized data")
-                if (envelope) {
-                    if (status != 0 || !payload.containsKey("data")) throw KuanProtocolError("Invalid Kuan API envelope")
-                    requireNotNull(payload["data"])
-                } else payload
+    ): JsonElement = suspendCancellableCoroutine { continuation ->
+        val base = if (request.method == "GET") reads else client
+        val transport = if (freshConnection) {
+            base.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+        } else base
+        val call = transport.newCall(request)
+        callTimeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
+        // Keep cancellation attached through body decoding, not just receipt of the headers.
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { continuation.resumeWith(Result.failure(e)) }
+
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw it.kuanHttpError()
+                        val payload = it.kuanPayload(limit)
+                        val status = payload?.int("code")
+                        if (envelope && status != null && status != 0) {
+                            throw KuanHttpError(status.takeIf { it in 400..599 } ?: 502, payload.kuanErrorCode(), apiEnvelope = true)
+                        }
+                        if (payload == null) throw KuanProtocolError("Kuan API returned unreadable or oversized data")
+                        if (envelope) {
+                            if (status != 0 || !payload.containsKey("data")) throw KuanProtocolError("Invalid Kuan API envelope")
+                            requireNotNull(payload["data"])
+                        } else payload
+                    }
+                })
             }
-        }
+        })
+    }
 
     companion object {
         val JSON_TYPE = "application/json".toMediaType()
