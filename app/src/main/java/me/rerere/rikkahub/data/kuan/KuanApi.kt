@@ -103,6 +103,10 @@ internal class KuanApi(
             override fun onFailure(call: Call, e: IOException) { continuation.resumeWith(Result.failure(e)) }
 
             override fun onResponse(call: Call, response: Response) {
+                if (!continuation.isActive) {
+                    response.close()
+                    return
+                }
                 continuation.resumeWith(runCatching {
                     response.use {
                         if (!it.isSuccessful) throw it.kuanHttpError()

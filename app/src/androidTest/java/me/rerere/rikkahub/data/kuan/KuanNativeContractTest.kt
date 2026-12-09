@@ -301,6 +301,7 @@ class KuanNativeContractTest {
                 val fixture = Fixture()
                 val views = CopyOnWriteArrayList<Pair<String, Int>>()
                 val polls = CopyOnWriteArrayList<Int>()
+                val staleRead = AtomicBoolean(true)
                 val firstVisible = CompletableDeferred<Unit>()
                 val api = fixtureApi(fixture) { request ->
                     val path = request.url.encodedPath
@@ -321,7 +322,8 @@ class KuanNativeContractTest {
                     } else if (path.endsWith("/${job.string("client_job_id")}")) {
                         runBlocking { withTimeout(2_000) { firstVisible.await() } }
                         polls += after
-                        reply(request, 200, """{"code":0,"data":${fixture.receipt(job, "running", 1, emptyList())}}""")
+                        if (staleRead.compareAndSet(true, false)) missingJob(request)
+                        else reply(request, 200, """{"code":0,"data":${fixture.receipt(job, "running", 1, emptyList())}}""")
                     } else null
                 }
                 val session = KuanSession(isolated, scope, api)
@@ -339,7 +341,7 @@ class KuanNativeContractTest {
                 assertEquals(listOf("First ", "second"), text)
                 assertEquals(listOf(0, 1), views.map { it.second })
                 assertEquals(1, views.map { it.first }.distinct().size)
-                assertEquals(listOf(1), polls)
+                assertEquals(listOf(1, 1), polls)
                 assertEquals(1, fixture.submits.get())
                 assertEquals(3L, jobs.pending(convo)?.cursor)
             }
@@ -373,6 +375,64 @@ class KuanNativeContractTest {
                 assertEquals(KuanJobFailure.ACCESS_DENIED, ended?.failure)
                 assertNull(jobs.pending(convo))
                 assertEquals(1, views.get())
+                assertEquals(1, fixture.submits.get())
+            }
+        }
+    }
+
+    @Test
+    fun signingOutDoesNotDeliverAnotherSnapshotFromTheOpenConnection() = runBlocking {
+        withTimeout(15_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val signedOut = CountDownLatch(1)
+                val mime = "text/event-stream".toMediaType()
+                val api = fixtureApi(fixture) { request ->
+                    if (!request.url.encodedPath.endsWith("/events")) null else {
+                        val job = checkNotNull(fixture.created)
+                        val first = fixture.receipt(job, "running", 1, listOf(fixture.event(1, fixture.delta("First"))))
+                        val late = fixture.receipt(job, "running", 2, listOf(fixture.event(2, fixture.delta("Old session"))))
+                        val bytes = object : Source {
+                            var next = 0
+                            override fun read(sink: Buffer, byteCount: Long): Long {
+                                val snapshot = when (next++) {
+                                    0 -> first
+                                    1 -> {
+                                        if (!signedOut.await(5, TimeUnit.SECONDS)) throw IOException("Fixture sign-out timed out")
+                                        late
+                                    }
+                                    else -> return -1
+                                }
+                                return Buffer().writeUtf8("event: snapshot\ndata: $snapshot\n\n").readAll(sink)
+                            }
+                            override fun timeout() = Timeout.NONE
+                            override fun close() = Unit
+                        }.buffer()
+                        reply(request, 200, "").newBuilder().header("Content-Type", mime.toString()).body(object : ResponseBody() {
+                            override fun contentType() = mime
+                            override fun contentLength() = -1L
+                            override fun source() = bytes
+                        }).build()
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val route = KuanRoute(checkNotNull(session.state.value.profile).scope, 1, KuanLane.WEB)
+                val jobs = KuanJobs(isolated, session, api)
+                val seen = mutableListOf<String>()
+                val error = runCatching {
+                    jobs.start(route, "fixture-key-group-1", "chat_completions", jobParams(Uuid.random()), buildJsonObject {}).collect {
+                        if (it is StreamChunk.TextDelta) {
+                            seen += it.text
+                            if (it.text == "First") {
+                                session.signOut()
+                                signedOut.countDown()
+                            }
+                        }
+                    }
+                }.exceptionOrNull() as? KuanHttpError
+                assertEquals("SIGN_IN_REQUIRED", error?.code)
+                assertEquals(listOf("First"), seen)
                 assertEquals(1, fixture.submits.get())
             }
         }

@@ -214,10 +214,14 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
         accepted: Boolean,
         showReceipt: Boolean = false,
     ): Flow<StreamChunk> = flow {
+        val epoch = session.state.value.epoch
         var cursor = 0L
         var receiptShown = false
         var failure: KuanJobFailure? = null
         var decoder = KuanStreamDecoder(wire, record.protocol == "responses")
+        fun verifyOwner() {
+            if (!session.isCurrent(record.scope, epoch)) throw KuanHttpError(401, "SIGN_IN_REQUIRED")
+        }
         suspend fun showAccepted() {
             if (!receiptShown) {
                 receiptShown = true
@@ -226,11 +230,13 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
         }
 
         suspend fun consume(snapshot: JsonObject): Boolean {
+            verifyOwner()
             verify(snapshot, record)
             showAccepted()
             val status = snapshot.string("status")
             val events = snapshot.array("events") ?: throw KuanProtocolError("Server task events are missing")
             events.forEach { raw ->
+                verifyOwner()
                 val wrapped = raw.asObject()
                 val seq = wrapped.long("seq") ?: throw KuanProtocolError("Invalid server task cursor")
                 if (seq <= cursor) return@forEach
@@ -271,6 +277,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
             return false
         }
 
+        verifyOwner()
         if (showReceipt) showAccepted()
         if (initial != null && consume(initial)) return@flow
         var canStream = true
@@ -296,6 +303,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
                 } catch (error: KuanJobEnded) {
                     throw error
                 } catch (error: IOException) {
+                    verifyOwner()
                     if (error is KuanHttpError && error.status in setOf(404, 405, 406, 415, 501)) canStream = false
                 } catch (_: KuanProtocolError) {
                     // Same cursor, same job. The JSON endpoint remains authoritative for recovery.
