@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -434,6 +435,51 @@ class KuanNativeContractTest {
                 assertEquals("SIGN_IN_REQUIRED", error?.code)
                 assertEquals(listOf("First"), seen)
                 assertEquals(1, fixture.submits.get())
+            }
+        }
+    }
+
+    @Test
+    fun coldStartCanReopenTheOriginalJobWhileItsSavedLoginIsStillChecking() = runBlocking {
+        withTimeout(15_000) {
+            isolatedSession { isolated, _, scope ->
+                val fixture = Fixture()
+                val reopening = AtomicBoolean(false)
+                val checking = CompletableDeferred<Unit>()
+                val verified = CompletableDeferred<Unit>()
+                val api = fixtureApi(fixture) { request ->
+                    when {
+                        request.url.encodedPath == "$KUAN_API/auth/me" && reopening.get() -> {
+                            checking.complete(Unit)
+                            runBlocking { withTimeout(5_000) { verified.await() } }
+                            null
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                val route = KuanRoute(checkNotNull(session.state.value.profile).scope, 1, KuanLane.WEB)
+                val jobs = KuanJobs(isolated, session, api)
+                val convo = Uuid.random()
+                jobs.start(route, "fixture-key-group-1", "chat_completions", jobParams(convo), buildJsonObject {})
+                    .take(1).collect {}
+                val record = checkNotNull(jobs.pending(convo))
+                reopening.set(true)
+                val cold = KuanSession(isolated, scope, api)
+                val recovered = KuanJobs(isolated, cold, api)
+                checking.await()
+                val result = async {
+                    val received = mutableListOf<StreamChunk>()
+                    recovered.events(record).collect { received += it }
+                    received
+                }
+                assertNull(cold.state.value.profile)
+                assertNull(withTimeoutOrNull(250) { result.await() })
+                verified.complete(Unit)
+                assertTrue(result.await().filterIsInstance<StreamChunk.TextDelta>().any { it.text == fixture.finalReply })
+                assertEquals(1, fixture.submits.get())
+                assertEquals(4L, recovered.pending(convo)?.cursor)
             }
         }
     }

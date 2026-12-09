@@ -277,6 +277,16 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
             return false
         }
 
+        if (!session.isCurrent(record.scope, epoch)) {
+            // A cold start can own the job before the saved login has published its profile.
+            try {
+                session.requireProfile(record.scope)
+            } catch (error: IOException) {
+                throw KuanJobRecoveryNeeded(error)
+            } catch (error: KuanProtocolError) {
+                throw KuanJobRecoveryNeeded(error)
+            }
+        }
         verifyOwner()
         if (showReceipt) showAccepted()
         if (initial != null && consume(initial)) return@flow
