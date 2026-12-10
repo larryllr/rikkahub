@@ -5,6 +5,7 @@ import me.rerere.rikkahub.data.kuan.KuanJobRecord
 import me.rerere.rikkahub.data.kuan.KuanJobEnded
 import me.rerere.rikkahub.data.kuan.KuanJobFailure
 import me.rerere.rikkahub.data.kuan.KuanJobRecoveryNeeded
+import me.rerere.rikkahub.data.kuan.KuanLane
 import me.rerere.rikkahub.data.kuan.KuanProtocolError
 import me.rerere.rikkahub.data.kuan.kuanRoute
 import me.rerere.rikkahub.data.kuan.finishKuanPresentation
@@ -919,7 +920,8 @@ class ChatService internal constructor(
             if (image != null && turn.providerSetting.kuanRoute()?.groupId != image.group) {
                 throw KuanProtocolError("Switch back to the original Kuan API group to retry this image")
             }
-            val managed = turn.providerSetting.kuanRoute() != null
+            val route = turn.providerSetting.kuanRoute()
+            val managed = route != null
             senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
@@ -942,7 +944,7 @@ class ChatService internal constructor(
                         takePendingParts = session.inbox::takeNotices,
                         backgroundNode = replyNodeId.takeIf { regenerateNodeId == null && !afterCompression },
                         pauseAfterTools = pause@{ message ->
-                            if (!canCompress || compressionUseless) return@pause false
+                            if (!canCompress || route?.lane == KuanLane.WEB || compressionUseless) return@pause false
                             // 同一条回复只试一次，压缩失败后接着它写时不再重试
                             if (message.id == session.autoCompressedReplyId) return@pause false
                             if (!reachesAutoCompressThreshold(turn.model, message.contextTokens())) return@pause false
@@ -1179,6 +1181,7 @@ class ChatService internal constructor(
                     additionalPrompt = additionalPrompt,
                     keepRecentMessages = keepRecentMessages,
                     clearSuggestions = true,
+                    manual = true,
                     onResult = result::completeWith,
                 )
             }
@@ -1206,6 +1209,7 @@ class ChatService internal constructor(
             if (reply.id == session.autoCompressedReplyId) return null
             // 已经压缩过的话检查点在回复之后，这里取到的是 null
             val model = settings.getChatModelOf(conversation) ?: return null
+            if (model.findProvider(settings.providers)?.kuanRoute()?.lane == KuanLane.WEB) return null
             if (!reachesAutoCompressThreshold(model, conversation.lastContextTokens())) return null
 
             session.autoCompressedReplyId = reply.id
@@ -1237,6 +1241,7 @@ class ChatService internal constructor(
         additionalPrompt: String,
         keepRecentMessages: Int,
         clearSuggestions: Boolean,
+        manual: Boolean = false,
         onResult: (Result<Unit>) -> Unit,
     ): Job {
         // 成功回调之后、任务结束之前被取消的话完成回调还会再报一次取消，只认第一次
@@ -1245,7 +1250,7 @@ class ChatService internal constructor(
         val job = launchGenerationJob(conversationId = session.id, activity = SessionActivity.Compressing) {
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
-                insertCompressionCheckpoint(session, additionalPrompt, keepRecentMessages, clearSuggestions)
+                insertCompressionCheckpoint(session, additionalPrompt, keepRecentMessages, clearSuggestions, manual = manual)
                 deliver(Result.success(Unit))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -1310,6 +1315,7 @@ class ChatService internal constructor(
         keepRecentMessages: Int,
         clearSuggestions: Boolean,
         midTurn: Boolean = false,
+        manual: Boolean = false,
     ) {
         val conversation = session.state.value
         val nodes = conversation.messageNodes
@@ -1352,6 +1358,7 @@ class ChatService internal constructor(
             val updated = latest.insertContextCheckpoint(
                 afterNodeId = nodes[endIndex - 1].id,
                 summary = summary,
+                manual = manual,
             ) ?: throw IllegalStateException(
                 context.getString(R.string.chat_page_compress_conversation_changed)
             )

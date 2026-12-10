@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.core.net.toUri
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.ModelSnapshot
@@ -168,10 +170,19 @@ fun Conversation.lastContextTokens(): Int? {
 }
 
 /** 在 [afterNodeId] 节点之后插入压缩检查点；该节点已不存在时返回 null。 */
-internal fun Conversation.insertContextCheckpoint(afterNodeId: Uuid, summary: String): Conversation? {
+private const val MANUAL_CHECKPOINT = "context:manual"
+
+internal val UIMessage.isManualContextCheckpoint: Boolean
+    get() = isContextCheckpoint && parts.filterIsInstance<UIMessagePart.Text>().any {
+        it.metadata?.get(MANUAL_CHECKPOINT) == JsonPrimitive(true)
+    }
+
+internal fun Conversation.insertContextCheckpoint(afterNodeId: Uuid, summary: String, manual: Boolean = false): Conversation? {
     val index = messageNodes.indexOfFirst { it.id == afterNodeId }
     if (index == -1) return null
-    val checkpoint = UIMessage.user(summary).copy(isContextCheckpoint = true).toMessageNode()
+    val metadata = if (manual) JsonObject(mapOf(MANUAL_CHECKPOINT to JsonPrimitive(true))) else null
+    val checkpoint = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(summary, metadata)),
+        isContextCheckpoint = true).toMessageNode()
     return copy(
         messageNodes =
         messageNodes.subList(0, index + 1) + checkpoint + messageNodes.subList(index + 1, messageNodes.size),

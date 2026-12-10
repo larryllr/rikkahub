@@ -250,6 +250,10 @@ class ChatRequestFactory(
         tools: List<Tool> = turn.tools,
     ): StepRequest {
         val assistant = turn.assistant
+        val route = turn.providerSetting.kuanRoute()
+        val web = route?.lane == KuanLane.WEB
+        val recent = if (web) messages.kuanWebContext(assistant.contextMessageLimit)
+            else messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
         val requestMessages = buildList {
             val system = buildString {
                 val effectiveSystemPrompt =
@@ -260,6 +264,10 @@ class ChatRequestFactory(
                     }
                 if (effectiveSystemPrompt.isNotBlank()) {
                     append(effectiveSystemPrompt)
+                }
+                if (web) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(kuanWebContextInstructions(recent, assistant.enableTimeReminder))
                 }
 
                 // 记忆
@@ -276,8 +284,7 @@ class ChatRequestFactory(
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
-            val recent = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
-            if (turn.providerSetting.kuanRoute() != null) {
+            if (route != null) {
                 val visibleIds = recent.mapTo(HashSet()) { it.id }
                 val recentFiles = recent.flatMap { it.parts }.filter { it is UIMessagePart.Document || it is UIMessagePart.Image }.toHashSet()
                 val earlierFiles = messages.filter { it.id !in visibleIds }.flatMap { it.parts }
@@ -289,8 +296,9 @@ class ChatRequestFactory(
             }
             addAll(recent.map { it.withKuanQuestionHistory() })
         }.transforms(
-            transformers = if (turn.providerSetting.kuanRoute() == null) inputTransformers
-                else inputTransformers.filterNot { it === DocumentAsPromptTransformer || it === OcrTransformer },
+            transformers = if (route == null) inputTransformers else inputTransformers.filterNot {
+                it === DocumentAsPromptTransformer || it === OcrTransformer || web && it === TimeReminderTransformer
+            },
             context = context,
             model = turn.model,
             assistant = assistant,
