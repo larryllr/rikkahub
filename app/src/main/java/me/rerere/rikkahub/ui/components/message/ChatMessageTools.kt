@@ -98,12 +98,16 @@ fun ChainOfThoughtScope.ChatMessageServerToolStep(tool: UIMessagePart.ServerTool
                     stringResource(if (loading) R.string.kuan_server_accepted else R.string.kuan_server_completed)
                 } else if (tool.toolName == "image_generation") {
                     val stage = (tool.metadata?.get("stage") as? JsonPrimitive)?.contentOrNull
-                    stringResource(when (stage) {
-                        "reading" -> R.string.kuan_image_reading
-                        "preparing" -> R.string.kuan_image_preparing
-                        "processing" -> R.string.kuan_image_processing
-                        "receiving" -> R.string.kuan_image_receiving
-                        else -> if (loading) R.string.kuan_image_processing else R.string.kuan_image_complete
+                    stringResource(when (tool.status) {
+                        ServerToolStatus.FAILED -> R.string.kuan_image_empty
+                        ServerToolStatus.COMPLETED -> R.string.kuan_image_complete
+                        ServerToolStatus.IN_PROGRESS -> when (stage) {
+                            "reading" -> R.string.kuan_image_reading
+                            "preparing" -> R.string.kuan_image_preparing
+                            "processing" -> R.string.kuan_image_processing
+                            "receiving" -> R.string.kuan_image_receiving
+                            else -> R.string.kuan_image_processing
+                        }
                     })
                 } else if (web != null) {
                     stringResource(if (tool.toolName == "open_url") when (tool.status) {

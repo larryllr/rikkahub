@@ -2,6 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { project } from './entry.mjs';
 
+test('block boundaries follow the preceding punctuation, not the closing tag', () => {
+  for (const [source, expected] of [
+    ['<Text>第一段末尾</Text>。<Text>第二段开头</Text>', '第一段末尾。\n\n第二段开头'],
+    ['<Box>第一段</Box>！<Box>第二段</Box>', '第一段！\n\n第二段'],
+    ['<p>第一段<br/>换行</p><p>第二段</p>', '第一段\n换行\n\n第二段'],
+    ['<Column><Title>标题</Title><Text>甲</Text><Text>乙</Text></Column>', '### 标题\n\n甲\n\n乙'],
+    ['<Text>句中<Badge>重点</Badge>不换段</Text>', '句中**重点**不换段'],
+    ['<Text>第一段</Text>\n\n\n<Text>第二段</Text>', '第一段\n\n第二段'],
+  ]) {
+    assert.equal(project(source).text, expected);
+    assert.equal(project(source, {}, true).text, expected);
+    assert.equal(project(source).history, expected);
+  }
+  const example = '按 `<br>` 换行';
+  assert.equal(project(example).text, example);
+});
+
 test('separate questions keep their actual options and share one submit', () => {
   const source = '<box><title>Language</title>{@body const [a,setA]=DIL.useState("Kotlin")}'
     + '<select value={a} onChange={setA}><option value="Kotlin">Kotlin</option><option value="Java">Java</option></select>'

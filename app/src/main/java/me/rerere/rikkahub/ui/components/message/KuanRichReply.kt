@@ -12,7 +12,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -70,23 +71,31 @@ internal fun KuanRichReplyBlock(block: JsonObject, loading: Boolean, onAnswer: (
         }
     }.distinctBy { it.first }
     val anyData = images.isNotEmpty() || spec != null || table != null || links.isNotEmpty() || questions.isNotEmpty() || summary.isNotBlank()
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (title.isNotBlank() && spec?.title != title && links.none { it.second == title }) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(title, style = MaterialTheme.typography.titleMedium)
         }
-        if (summary.isNotBlank()) Text(summary)
+        if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (images.isNotEmpty()) KuanWebIllustration(images)
         if (spec != null) ChartCard(spec = spec)
         if (table != null && spec == null) MarkdownBlock(content = table)
         val uri = LocalUriHandler.current
         for ((url, name, file) in links) {
-            TextButton(onClick = { runCatching { uri.openUri(url) } }) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { runCatching { uri.openUri(url) } }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Icon(
                     if (file) HugeIcons.File02 else HugeIcons.Link01,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp).padding(end = 2.dp),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
-                Text(name, modifier = Modifier.padding(start = 6.dp))
+                Text(name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         for (question in questions) {

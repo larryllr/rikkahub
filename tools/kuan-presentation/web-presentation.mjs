@@ -12,6 +12,8 @@ const tags = new Map(Object.entries({
   heading: ['title', 'subtitle', 'heading', 'subheading', 'header'],
   math: ['formula', 'equation', 'math', 'mathml', 'math-block'],
   grid: ['grid', 'grid-item'],
+  paragraph: ['p', 'paragraph'],
+  break: ['br'],
   badge: ['badge'],
   wrapper: [
     'box', 'text', 'stack', 'row', 'column', 'card', 'callout', 'rich-text', 'divider', 'spacer',
@@ -498,9 +500,11 @@ function projectPrimitiveTables(source) {
   return output + source.slice(cursor);
 }
 
+const layoutContainer = /^(?:box|column|row|stack|stack-item|card|callout|rich-text|section|article|div|list-item)$/u;
+
 function richMarkupText(value) {
   const source = projectPrimitiveTables(rewriteWebInline(String(value || '')));
-  let text = '', cursor = 0, badgeStart = -1;
+  let text = '', cursor = 0, badgeStart = -1, afterText = false;
   for (const match of source.matchAll(/(?<!\\)<\/?([A-Za-z][\w.-]*)(?=[\s/>]|$)/gu)) {
     const start = match.index, name = match[1].toLowerCase(), kind = tags.get(name);
     const declarativeComponent = /^[A-Z][A-Za-z0-9_.-]*$/u.test(match[1]);
@@ -510,8 +514,18 @@ function richMarkupText(value) {
     cursor = end;
     if (source[end - 1] !== '>') break;
     const closing = source[start + 1] === '/';
-    if (kind === 'heading') text += closing ? '\n\n' : '\n\n### ';
-    else if (kind === 'grid') text += '\n\n';
+    // Break before the next block, not between a closing tag and its
+    // trailing punctuation, citation or badge. Inline spans stay inline.
+    if (kind === 'break') {
+      if (!closing) text += '\n';
+    } else if (kind === 'heading') text += closing ? '\n\n' : '\n\n### ';
+    else if (kind === 'grid' || kind === 'paragraph' || layoutContainer.test(name)) {
+      if (!closing && text) text += '\n\n';
+      afterText = false;
+    } else if (name === 'text') {
+      if (!closing && afterText) text += '\n\n';
+      afterText = closing;
+    }
     else if (kind === 'math') text += '\n';
     else if (kind === 'badge') {
       if (closing && badgeStart >= 0) {

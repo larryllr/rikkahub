@@ -157,7 +157,7 @@ fun MarkdownBlock(
                 fontFeatureSettings = "'calt' 0, 'liga' 0, 'clig' 0",
             ),
             // 段落间距跟随字号，调整字体大小时保持比例
-            blockSpacing = if (fontSize.isSp) with(density) { fontSize.toDp() } else defaultTheme.blockSpacing,
+            blockSpacing = if (fontSize.isSp) with(density) { (fontSize * 0.62f).toDp() } else defaultTheme.blockSpacing,
             quotedText = SpanStyle(color = quoteColor).takeIf { enableQuoteHighlight },
         )
     }

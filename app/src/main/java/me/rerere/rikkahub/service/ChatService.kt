@@ -227,6 +227,12 @@ class ChatService internal constructor(
                     error.failure == KuanJobFailure.NO_ACCOUNT -> R.string.kuan_job_no_account
                     error.failure == KuanJobFailure.OVERLOADED -> R.string.kuan_job_upstream_busy
                     error.failure == KuanJobFailure.INPUT_TOO_LARGE -> R.string.kuan_job_input_limit
+                    error.failure == KuanJobFailure.OUTPUT_LIMIT -> R.string.kuan_job_output_limit
+                    error.failure == KuanJobFailure.INTERRUPTED -> R.string.kuan_job_interrupted_reply
+                    error.failure == KuanJobFailure.IMAGE_DENIED -> R.string.kuan_image_denied
+                    error.failure == KuanJobFailure.IMAGE_EMPTY -> R.string.kuan_image_empty
+                    error.failure == KuanJobFailure.IMAGE_UPLOAD -> R.string.kuan_image_upload_failed
+                    error.failure == KuanJobFailure.IMAGE_QUOTA -> R.string.kuan_image_quota
                     else -> R.string.kuan_job_ended
                 },
             ), error)

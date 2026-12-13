@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $stageRoot = [IO.Path]::GetFullPath($Stage)
-$version = '2.0.15'
-$code = 18
+$version = '2.0.16'
+$code = 19
 $package = 'com.kuanapi.app.nativepreview'
 $origin = 'https://kuanapi.kuankuan.de5.net/downloads/mobile-native'
 $certificate = '184f05de36ac9a6e5807f26bef7f848f1b65f849058d461b234da42c4e7ecf59'
@@ -83,7 +83,7 @@ $hashes | Set-Content -Encoding ascii -LiteralPath (Join-Path $release 'SHA256SU
     version = $version
     versionCode = $code
     publishedAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-    changelog = 'Keep earlier conversation details in GPT web mode and distinguish scenario dates from the device clock.'
+    changelog = '修复连续段落、句末标点和回复截断，优化图文间距、链接与生图失败提示。'
     source_url = "https://github.com/larryllr/rikkahub/tree/kuanapi-v$version"
     source_commit = $sourceCommit
     downloads = @($downloads)

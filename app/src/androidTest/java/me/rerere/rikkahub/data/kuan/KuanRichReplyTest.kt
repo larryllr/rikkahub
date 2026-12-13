@@ -41,6 +41,42 @@ class KuanRichReplyTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun incompleteRepliesAndFailedImageToolsAreNotReportedAsSuccess() {
+        val wire = OpenAIWire(OkHttpClient())
+        val decoder = KuanStreamDecoder(wire, false)
+        decoder.accept("""{"type":"response.image_generation_call.in_progress","stage":"processing"}""")
+        val failed = decoder.accept("""{"type":"kuan.image_tool.failed","status":502}""").single()
+        assertEquals(me.rerere.ai.ui.ServerToolStatus.FAILED, (failed as StreamChunk.ServerToolEnd).status)
+        val text = decoder.accept("""{"id":"test","choices":[{"index":0,"delta":{"content":"保留"},"finish_reason":"length"}]}""")
+        assertTrue(text.any { it is StreamChunk.TextDelta && it.text == "保留" })
+        val error = runCatching { decoder.accept("[DONE]") }.exceptionOrNull()
+        assertEquals(KuanJobFailure.OUTPUT_LIMIT, (error as KuanJobEnded).failure)
+        val work = KuanStreamDecoder(wire, true)
+        work.accept("""{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}""")
+        assertEquals(KuanJobFailure.OUTPUT_LIMIT, work.terminalFailure)
+        assertEquals(KuanJobFailure.IMAGE_UPLOAD, classifyKuanJobFailure(null, "Free image reference upload failed"))
+        assertEquals(KuanJobFailure.IMAGE_DENIED, classifyKuanJobFailure("web_image_security_rejection", null))
+    }
+
+    @Test
+    fun transportBoundariesAndStaleSnapshotsCannotMoveSentenceEnds() = runBlocking {
+        val id = buildJsonObject { put(KUAN_WEB_MESSAGE_ID, "reply") }
+        val raw = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Text("第一段", id), UIMessagePart.Text("末尾。\n\n第二段", id),
+        ))
+        val expected = "第一段末尾。\n\n第二段"
+        val live = KuanPresentationPreview(context).render(raw)
+        assertEquals(expected, (live.parts.single() as UIMessagePart.Text).text)
+        val stale = UIMessagePart.Text("", buildJsonObject {
+            put(KUAN_NATIVE_MARKDOWN, "<Box><Text>第一段</Text></Box>")
+            put(KUAN_WEB_MESSAGE_ID, "reply")
+        })
+        val saved = finishKuanPresentation(context, raw.copy(parts = raw.parts + stale))
+        assertEquals(expected, (saved.parts.single() as UIMessagePart.Text).text)
+        assertEquals(saved, finishKuanPresentation(context, saved))
+    }
+
+    @Test
     fun writingDraftsRenderDuringStreamingAndWhenAnOlderConversationIsReopened() {
         val template = "```md\n:::writing{variant=\"standard\" id=\"example\"}\nLiteral example\n:::\n```"
         val first = "## First draft\n:::writing{variant=\"standard\" id=\"61382\"}\nFirst paragraph.\n\n$template\n:::\n"

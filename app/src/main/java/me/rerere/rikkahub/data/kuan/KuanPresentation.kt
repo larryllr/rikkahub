@@ -148,7 +148,9 @@ internal suspend fun finishKuanPresentation(context: Context, message: UIMessage
         } else null
         if (source == native && source != raw && display != null) {
             val flattened = display.string("history")?.whitespaceNormalized()
-            if (!flattened.isNullOrEmpty() && raw.whitespaceNormalized().startsWith("$flattened ")) {
+            if (!flattened.isNullOrEmpty() && raw.whitespaceNormalized().let { original ->
+                    original.length > flattened.length && original.startsWith(flattened)
+                }) {
                 // Media markup can make a shorter terminal snapshot longer than the complete streamed answer.
                 source = raw
                 display = if (sourceHeading.containsMatchIn(raw)) projectKuanPresentation(context, raw, plain = true) else null
@@ -221,7 +223,10 @@ private fun List<UIMessagePart>.joinSplitKuanPresentation(withImages: Boolean): 
     val hasImageAnchor = imageMarker.containsMatchIn(joined) || withImages && any {
         it is UIMessagePart.Text && it.nativeMarkdown()?.let(imageMarker::containsMatchIn) == true
     }
-    if (!hasImageAnchor && !joined.hasVisibleKuanTag() && !joined.hasVisibleKuanToken(kuanPresentationControl) &&
+    // Transport frames are not paragraphs. A single bound web reply must be
+    // parsed as one Markdown document even when it contains no custom tags.
+    if (text.first().metadata?.string(KUAN_WEB_MESSAGE_ID) == null &&
+        !hasImageAnchor && !joined.hasVisibleKuanTag() && !joined.hasVisibleKuanToken(kuanPresentationControl) &&
         !joined.hasKuanWriting() && !sourceHeading.containsMatchIn(joined)) return this
     var replaced = false
     return mapNotNull { part ->

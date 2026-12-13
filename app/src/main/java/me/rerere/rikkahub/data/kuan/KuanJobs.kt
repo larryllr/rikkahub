@@ -53,15 +53,29 @@ private val terminalStatus = setOf("completed", "failed", "cancelled", "interrup
 private val jobStatuses = terminalStatus + setOf("queued", "running")
 private const val JOB_SNAPSHOT_LIMIT = 120L * 1024 * 1024
 
-internal enum class KuanJobFailure { ACCESS_DENIED, NO_ACCOUNT, OVERLOADED, INPUT_TOO_LARGE }
+internal enum class KuanJobFailure {
+    ACCESS_DENIED, NO_ACCOUNT, OVERLOADED, INPUT_TOO_LARGE, OUTPUT_LIMIT, INTERRUPTED,
+    IMAGE_DENIED, IMAGE_EMPTY, IMAGE_UPLOAD, IMAGE_QUOTA
+}
 
-private fun classifyKuanJobFailure(code: String?, description: String?): KuanJobFailure? {
+internal fun classifyKuanJobFailure(code: String?, description: String?): KuanJobFailure? {
     val message = description.orEmpty().take(1000).lowercase()
     return when {
+        code in setOf("web_image_security_rejection", "web_image_unclassified_forbidden", "image_policy_denied") ||
+            "upstream denied image generation" in message -> KuanJobFailure.IMAGE_DENIED
+        code == "web_image_no_result" || "completed without an image" in message -> KuanJobFailure.IMAGE_EMPTY
+        code == "web_image_reference_upload" || "reference upload failed" in message -> KuanJobFailure.IMAGE_UPLOAD
+        code == "web_image_quota" -> KuanJobFailure.IMAGE_QUOTA
+        code in setOf("length", "max_tokens", "max_output_tokens") || "未能完整生成回复：length" in message ->
+            KuanJobFailure.OUTPUT_LIMIT
+        code == "content_filter" || "未能完整生成回复：content_filter" in message -> KuanJobFailure.ACCESS_DENIED
+        code in setOf("upstream_stream_break", "KUAN_STREAM_INCOMPLETE", "upstream_stream_closed", "chat_progress_timeout") ->
+            KuanJobFailure.INTERRUPTED
         code in setOf("context_length_exceeded", "413") || "input size" in message || "context length" in message ->
             KuanJobFailure.INPUT_TOO_LARGE
         code in setOf("NO_AVAILABLE_ACCOUNT", "no_available_account") ||
-            listOf("no available account", "no available original account", "no available webpage account", "no available upstream account")
+            listOf("no available account", "no available original account", "no available webpage account", "no available upstream account",
+                "no eligible free account", "no free image account")
                 .any { it in message } -> KuanJobFailure.NO_ACCOUNT
         code in setOf("403", "access_denied", "permission_denied") || "access denied" in message || "forbidden" in message ->
             KuanJobFailure.ACCESS_DENIED
@@ -218,6 +232,7 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
         var cursor = 0L
         var receiptShown = false
         var failure: KuanJobFailure? = null
+        var failedEvent = false
         var decoder = KuanStreamDecoder(wire, record.protocol == "responses")
         fun verifyOwner() {
             if (!session.isCurrent(record.scope, epoch)) throw KuanHttpError(401, "SIGN_IN_REQUIRED")
@@ -247,14 +262,18 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
                 when {
                     event.string("type") == "kuan.response.reset" -> {
                         failure = null
+                        failedEvent = false
                         decoder = KuanStreamDecoder(wire, record.protocol == "responses")
                         emit(StreamChunk.ResetAttempt)
                         emit(StreamChunk.ServerToolStart(DELIVERY_CARD, "kuan_background"))
                     }
-                    event.string("type") in setOf("error", "response.failed") || "error" in event -> {
+                    event.string("type") in setOf("error", "response.failed", "response.incomplete", "response.cancelled") ||
+                        event.obj("error") != null || event.string("error") != null -> {
+                        failedEvent = true
                         // The gateway can publish this event before committing the terminal status.
                         val detail = event.obj("error") ?: event.obj("response")?.obj("error")
-                        failure = classifyKuanJobFailure(detail?.string("code"), detail?.string("message")) ?: failure
+                        val reason = event.obj("response")?.obj("incomplete_details")?.string("reason")
+                        failure = classifyKuanJobFailure(reason ?: detail?.string("code"), detail?.string("message") ?: event.string("error")) ?: failure
                     }
                     else -> decoder.accept(event.toString()).forEach { emit(it) }
                 }
@@ -263,6 +282,10 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
             val count = snapshot.long("event_count") ?: throw KuanProtocolError("Missing server task event count")
             if (snapshot.long("cursor") != cursor || cursor > count) throw KuanProtocolError("Server task cursor was not confirmed")
             if (cursor == count && status == "completed") {
+                if (failedEvent || decoder.terminalFailure != null || !decoder.hasFinish) {
+                    remove(record)
+                    throw KuanJobEnded("incomplete", failure = failure ?: decoder.terminalFailure ?: KuanJobFailure.INTERRUPTED)
+                }
                 decoder.accept("[DONE]").forEach { emit(it) }
                 emit(StreamChunk.ServerToolEnd(DELIVERY_CARD, status = ServerToolStatus.COMPLETED))
                 lock.withLock {
@@ -272,7 +295,8 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
             }
             if (cursor == count && status in terminalStatus) {
                 remove(record)
-                throw KuanJobEnded(checkNotNull(status), failure = failure ?: classifyKuanJobFailure(null, snapshot.string("error")))
+                throw KuanJobEnded(checkNotNull(status), failure = failure ?: decoder.terminalFailure ?:
+                    classifyKuanJobFailure(null, snapshot.string("error")))
             }
             return false
         }

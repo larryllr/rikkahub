@@ -135,7 +135,7 @@ internal class KuanProvider(
                 try {
                     decoder.closeFrames().forEach { trySend(it) }
                     close()
-                } catch (error: KuanProtocolError) {
+                } catch (error: Exception) {
                     close(error)
                 }
             }
@@ -199,7 +199,10 @@ internal class KuanStreamDecoder(wire: OpenAIWire, private val responses: Boolea
     private val nativeReply = KuanNativeReply()
     private val webStages = KuanWebToolStages()
     private val generatedImages = KuanGeneratedImages()
-    private var hasFinish = false
+    var hasFinish = false
+        private set
+    var terminalFailure: KuanJobFailure? = null
+        private set
     var terminated = false
         private set
 
@@ -212,6 +215,7 @@ internal class KuanStreamDecoder(wire: OpenAIWire, private val responses: Boolea
     fun accept(data: String, id: String? = null, type: String? = null): List<StreamChunk> {
         if (terminated) return emptyList()
         if (data == "[DONE]") {
+            terminalFailure?.let { throw KuanJobEnded("incomplete", failure = it) }
             if (!hasFinish) throw KuanProtocolError("The response ended without a completion reason")
             terminated = true
             val finalChunks = parser.accept(SseEvent(id = id, event = type, data = data)).chunks
@@ -220,13 +224,16 @@ internal class KuanStreamDecoder(wire: OpenAIWire, private val responses: Boolea
         val row = runCatching { KuanJson.parseToJsonElement(data) as? JsonObject }.getOrNull()
             ?: throw KuanProtocolError("Invalid event in the Kuan API stream")
         val event = row.string("type")
-        if (event in setOf("response.failed", "error") || row.containsKey("error")) {
+        if (event in setOf("response.failed", "error", "response.cancelled") || row.obj("error") != null || row.string("error") != null) {
             val code = (row.obj("error") ?: row.obj("response")?.obj("error"))?.string("code")
             throw KuanProtocolError("The provider could not complete this reply" +
                 (code?.takeIf { it.matches(Regex("[a-zA-Z0-9_.-]{1,64}")) }?.let { ": $it" } ?: ""))
         }
         if (event == "response.image_generation_call.in_progress" && row.string("stage") != null) {
             return listOf(StreamChunk.ServerToolStart("kuan-image-progress", "image_generation", metadata = row))
+        }
+        if (event == "kuan.image_tool.failed") {
+            return listOf(StreamChunk.ServerToolEnd("kuan-image-progress", status = ServerToolStatus.FAILED))
         }
         generatedImages.accept(event, row)?.let { return it }
         if (event == "kuan.web_tool.in_progress" || event == "kuan.web_tool.completed") {
@@ -239,7 +246,15 @@ internal class KuanStreamDecoder(wire: OpenAIWire, private val responses: Boolea
         }
         val responseTerminal = responses && event in setOf("response.completed", "response.incomplete")
         val choice = if (responses) null else row.array("choices")?.firstOrNull() as? JsonObject
-        if (choice?.string("finish_reason") != null || responseTerminal) hasFinish = true
+        val reason = choice?.string("finish_reason")
+        if (reason != null || responseTerminal) hasFinish = true
+        if (event == "response.incomplete" || responseTerminal && row.obj("response")?.string("status") in
+            setOf("incomplete", "failed", "cancelled")) {
+            terminalFailure = classifyKuanJobFailure(row.obj("response")?.obj("incomplete_details")?.string("reason"), null)
+                ?: KuanJobFailure.INTERRUPTED
+            return emptyList()
+        }
+        if (reason != null) classifyKuanJobFailure(reason, null)?.let { terminalFailure = it }
         val messageId = row.string("message_id") ?: row.string("item_id").takeIf { responses }
         val updates = nativeReply.accept(messageId, choice?.obj("delta") ?: row)
         // The generic Completions decoder also supports newline-delimited

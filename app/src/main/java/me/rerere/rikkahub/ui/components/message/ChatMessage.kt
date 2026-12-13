@@ -497,8 +497,7 @@ internal fun MessagePartsBlock(
                                         streaming = lastSegment && streamingText,
                                         renderImage = renderImage.takeIf { inline.isNotEmpty() },
                                         onClickCitation = handleClickCitation,
-                                        modifier = Modifier
-                                            .animateContentSize()
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
@@ -513,7 +512,7 @@ internal fun MessagePartsBlock(
                                 cards.forEachIndexed { index, card ->
                                     key(index) {
                                         val offset = card.int("offset") ?: cursor
-                                        val text = part.text.substring(cursor, offset).trimEnd()
+                                        val text = part.text.substring(cursor, offset).trim('\r', '\n')
                                         if (text.isNotBlank()) textContent(text, false)
                                         KuanRichReplyBlock(card, loading, onFollowUp)
                                         cursor = offset

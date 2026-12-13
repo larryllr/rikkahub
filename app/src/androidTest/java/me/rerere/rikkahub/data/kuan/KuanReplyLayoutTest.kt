@@ -302,6 +302,33 @@ class KuanReplyLayoutTest {
         assertFalse(old.copy(parts = listOf(UIMessagePart.Text(code, metadata))).needsKuanPresentation())
     }
 
+    @Test
+    fun successiveChineseParagraphsHaveStableTextAndCompactSpacing() {
+        val first = "从北门出发，沿着河岸向东走。过桥后向左转，第一站就是图书馆。"
+        val second = "第二站是展览馆。沿路有两处入口，靠近广场的那一个离地铁更近。"
+        val raw = "<Column><Title>沿河步行路线</Title><Text>${first.dropLast(1)}</Text>。<Text>$second</Text></Column>"
+        val source = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(raw)))
+        val reply = runBlocking { finishKuanPresentation(context, source) }
+        val saved = (reply.parts.single() as UIMessagePart.Text).text
+        assertTrue(saved.endsWith("$first\n\n$second"))
+        compose.setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                CompositionLocalProvider(LocalSettings provides Settings()) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.safeDrawingPadding().padding(16.dp)) {
+                            MessagePartsBlock(assistant = null, role = MessageRole.ASSISTANT, model = null,
+                                parts = reply.parts, annotations = reply.annotations, loading = false)
+                        }
+                    }
+                }
+            }
+        }
+        val a = compose.onNodeWithText(first).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val b = compose.onNodeWithText(second).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(b.top - a.bottom in 0f..(20 * context.resources.displayMetrics.density))
+        capture("paragraphs")
+    }
+
     private fun capture(name: String) {
         val instrument = InstrumentationRegistry.getInstrumentation()
         if (InstrumentationRegistry.getArguments().getString("replyCapture") != "true") return

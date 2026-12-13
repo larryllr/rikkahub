@@ -43,6 +43,12 @@
   <string name="kuan_job_not_submitted">The connection interrupted the upload. The server did not receive the message. Tap Retry to send it again.</string>
   <string name="kuan_job_upstream_denied">The request reached the server, but the model provider denied it.</string>
   <string name="kuan_job_no_account">No upstream account is currently available for this model.</string>
+  <string name="kuan_job_output_limit">The reply reached the output limit. The partial answer has been kept.</string>
+  <string name="kuan_job_interrupted_reply">The reply was interrupted. Any received text has been kept.</string>
+  <string name="kuan_image_denied">The provider declined this image request.</string>
+  <string name="kuan_image_empty">No complete image received</string>
+  <string name="kuan_image_upload_failed">The reference upload failed before generation started.</string>
+  <string name="kuan_image_quota">Image quota exhausted. Text chat is still available.</string>
   <string name="kuan_job_upstream_busy">The model provider is temporarily busy. Try again later.</string>
   <string name="kuan_job_input_limit">The model rejected the request because the input was too large.</string>
   <string name="kuan_job_submitting">Sending message to server…</string>
