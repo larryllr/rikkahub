@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+  <string name="kuan_recharge">支付充值</string>
+  <string name="kuan_web_dashboard">网页仪表盘</string>
+  <string name="kuan_pay_load_error">暂时无法刷新充值信息，请稍后重试。</string>
+  <string name="kuan_pay_open_error">无法打开收银台，请检查支付宝或浏览器，再从最近充值继续。</string>
+  <string name="kuan_pay_expired">支付链接已过期，服务器仍将核对这笔订单。</string>
+  <string name="kuan_pay_retry">未收到订单确认，请恢复原订单。</string>
+  <string name="kuan_pay_credit">到账 $%1$s</string>
+  <string name="kuan_pay_restore">恢复原订单</string>
+  <string name="kuan_pay_alipay">支付宝支付 ¥%1$s</string>
+  <string name="kuan_pay_recent">最近充值</string>
+  <string name="kuan_pay_success">已到账</string>
+  <string name="kuan_pay_pending">查看付款</string>
+  <string name="kuan_pay_refunded">已退款</string>
+  <string name="kuan_pay_failed">下单失败</string>
+  <string name="kuan_pay_processing">处理中</string>
+  <string name="kuan_pay_review">待核对</string>
     <string name="kuan_follow_up_select">选择一项</string>
     <string name="kuan_follow_up_unresolved">还没有可用的答案。请检查选择，或在输入框直接回复。</string>
   <string name="kuan_app_name">宽 API 2.0</string>

@@ -42,6 +42,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.data.kuan.KUAN_ORIGIN
 import me.rerere.rikkahub.data.kuan.KuanAdminGroups
 import me.rerere.rikkahub.data.kuan.KuanAuthPolicy
@@ -65,6 +67,7 @@ internal fun KuanAccountPage() {
     val state by session.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val nav = LocalNavController.current
     val profile = state.profile
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var busy by remember { mutableStateOf(false) }
@@ -177,6 +180,7 @@ internal fun KuanAccountPage() {
                             profile.balance?.let { balance ->
                                 item(trailingContent = { Text(balance) }) { Text(stringResource(R.string.kuan_balance)) }
                             }
+                            kuanPortalLinks(context) { nav.navigate(Screen.KuanRecharge) }
                             dashboardRows(usage, isAdmin = false)
                             item(onClick = { run { usage = operations.usage() } }) {
                                 Text(stringResource(R.string.kuan_refresh))

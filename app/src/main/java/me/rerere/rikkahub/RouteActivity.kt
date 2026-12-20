@@ -409,6 +409,9 @@ class RouteActivity : ComponentActivity() {
                             entry<Screen.KuanAccount> {
                                 me.rerere.rikkahub.ui.pages.setting.KuanAccountPage()
                             }
+                            entry<Screen.KuanRecharge> {
+                                me.rerere.rikkahub.ui.pages.setting.KuanRechargePage()
+                            }
 
                             entry<Screen.Backup> {
                                 BackupPage()
@@ -695,6 +698,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object KuanAccount : Screen
+
+    @Serializable
+    data object KuanRecharge : Screen
 
     @Serializable
     data object Backup : Screen

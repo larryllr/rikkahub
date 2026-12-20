@@ -84,6 +84,8 @@ import org.koin.compose.koinInject
 
 @Composable
 fun SettingPage(vm: SettingVM = koinViewModel()) {
+    val context = LocalContext.current
+    val account by koinInject<me.rerere.rikkahub.data.kuan.KuanSession>().state.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val navController = LocalNavController.current
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -119,6 +121,9 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         leadingContent = { CardGroupIcon(HugeIcons.ServerStack01) },
                         headlineContent = { Text(stringResource(R.string.kuan_account)) },
                     )
+                    kuanPortalLinks(context) {
+                        navController.navigate(if (account.profile == null) Screen.KuanAccount else Screen.KuanRecharge)
+                    }
                 }
             }
 

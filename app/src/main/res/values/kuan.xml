@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+  <string name="kuan_recharge">Recharge</string>
+  <string name="kuan_web_dashboard">Web dashboard</string>
+  <string name="kuan_pay_load_error">Unable to refresh payment details. Try again later.</string>
+  <string name="kuan_pay_open_error">Cannot open checkout. Check Alipay or your browser and retry from recent orders.</string>
+  <string name="kuan_pay_expired">This link has expired. Verification will continue.</string>
+  <string name="kuan_pay_retry">Order unconfirmed. Restore the original order.</string>
+  <string name="kuan_pay_credit">Credit $%1$s</string>
+  <string name="kuan_pay_restore">Restore order</string>
+  <string name="kuan_pay_alipay">Pay ¥%1$s with Alipay</string>
+  <string name="kuan_pay_recent">Recent orders</string>
+  <string name="kuan_pay_success">Credited</string>
+  <string name="kuan_pay_pending">View payment</string>
+  <string name="kuan_pay_refunded">Refunded</string>
+  <string name="kuan_pay_failed">Failed</string>
+  <string name="kuan_pay_processing">Processing</string>
+  <string name="kuan_pay_review">Under review</string>
     <string name="kuan_follow_up_select">Select an option</string>
     <string name="kuan_follow_up_unresolved">An answer is required. Check your selections or reply in the composer.</string>
   <string name="kuan_app_name">Kuan API 2.0</string>
