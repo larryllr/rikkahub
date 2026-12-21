@@ -479,6 +479,7 @@ internal fun MessagePartsBlock(
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
+                                                        renderMathSteps = role == MessageRole.ASSISTANT,
                                                         streaming = lastSegment && streamingText && index == paragraphs.lastIndex,
                                                         renderImage = renderImage.takeIf { inline.isNotEmpty() },
                                                         onClickCitation = handleClickCitation,
@@ -495,6 +496,7 @@ internal fun MessagePartsBlock(
                                             visual = true,
                                         ),
                                         streaming = lastSegment && streamingText,
+                                        renderMathSteps = role == MessageRole.ASSISTANT,
                                         renderImage = renderImage.takeIf { inline.isNotEmpty() },
                                         onClickCitation = handleClickCitation,
                                         modifier = Modifier.fillMaxWidth()

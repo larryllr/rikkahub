@@ -141,6 +141,7 @@ fun MarkdownBlock(
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     streaming: Boolean = false,
+    renderMathSteps: Boolean = false,
     renderImage: (@Composable (String, @Composable () -> Unit) -> Unit)? = null,
     onClickCitation: (String) -> Unit = {}
 ) {
@@ -164,15 +165,13 @@ fun MarkdownBlock(
 
     val currentOnClickCitation by rememberUpdatedState(onClickCitation)
     val currentImageRenderer by rememberUpdatedState(renderImage)
-    val components = remember(enableLatexRendering) {
+    val components = remember(enableLatexRendering, renderMathSteps) {
         MarkdownComponents(
             codeBlock = { block ->
-                HighlightCodeBlock(
-                    code = block.code,
-                    language = block.language ?: "plaintext",
-                    modifier = Modifier.fillMaxWidth(),
-                    completeCodeBlock = block.closed,
-                )
+                val steps = remember(block.code, block.language, block.closed, enableLatexRendering, renderMathSteps) {
+                    if (renderMathSteps && enableLatexRendering && block.closed) mathSteps(block.language, block.code) else null
+                }
+                if (steps == null) SourceBlock(block) else MathSteps(steps, block)
             },
             image = { image, _ ->
                 val defaultImage: @Composable () -> Unit = {

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+  <string name="kuan_math_source">View source</string>
+  <string name="kuan_math_preview">View formatted steps</string>
   <string name="kuan_recharge">Recharge</string>
   <string name="kuan_web_dashboard">Web dashboard</string>
   <string name="kuan_pay_load_error">Unable to refresh payment details. Try again later.</string>

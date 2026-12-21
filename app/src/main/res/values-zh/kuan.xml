@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+  <string name="kuan_math_source">查看原文</string>
+  <string name="kuan_math_preview">查看排版</string>
   <string name="kuan_recharge">支付充值</string>
   <string name="kuan_web_dashboard">网页仪表盘</string>
   <string name="kuan_pay_load_error">暂时无法刷新充值信息，请稍后重试。</string>

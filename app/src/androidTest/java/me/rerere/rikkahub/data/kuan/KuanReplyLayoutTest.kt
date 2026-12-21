@@ -16,6 +16,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -57,6 +58,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.components.message.MessagePartsBlock
 import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.Navigator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -68,6 +71,63 @@ import org.junit.runner.RunWith
 class KuanReplyLayoutTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun mathWalkthroughFitsInOneViewport() {
+        val source = """**抛物线参数设点**
+\[
+A(a^2,2a),\ B(b^2,2b)
+\]
+
+
+
+
+
+
+
+**利用 A、B、F 共线**
+\[
+ab=-1
+\]
+
+
+
+
+
+
+
+**利用 A、P、D 共线**
+\[
+am=-2
+\]
+同理 \(bn=-2\)"""
+        val text = "整道题第（2）问的思路可以浓缩成下面这条链：\n\n```plaintext\n$source\n```"
+        compose.setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                CompositionLocalProvider(LocalSettings provides Settings(), LocalNavController provides Navigator(mutableListOf())) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState())) {
+                            MessagePartsBlock(assistant = null, role = MessageRole.ASSISTANT, model = null,
+                                parts = listOf(UIMessagePart.Text(text)), annotations = emptyList(), loading = false)
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("抛物线参数设点").assertIsDisplayed()
+        compose.onNodeWithText("利用 A、P、D 共线").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.kuan_math_source)).assertIsDisplayed()
+        compose.onNodeWithText("plaintext").assertDoesNotExist()
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        if (InstrumentationRegistry.getArguments().getString("replyCapture") == "true") {
+            val images = requireNotNull(context.getExternalFilesDir("reply-qa"))
+            File(images, "math-steps.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.kuan_math_source)).performClick()
+        compose.onNodeWithText("plaintext").assertExists()
+        compose.onNodeWithContentDescription(context.getString(R.string.kuan_math_preview)).performClick()
+        compose.onNodeWithText("利用 A、B、F 共线").assertIsDisplayed()
+    }
 
     @OptIn(coil3.annotation.DelicateCoilApi::class)
     @Test
