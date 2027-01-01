@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.BackgroundTarget
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -96,6 +97,53 @@ class UsageRecorderTest {
         testScheduler.advanceUntilIdle()
 
         assertTrue(dao.records.isEmpty())
+    }
+
+    @Test
+    fun explicitMissEstimateAndNoReadingStayDistinct() = runTest {
+        val recorder = recorder()
+        val readings = listOf(
+            TokenUsage(promptTokens = 100, cacheReported = true),
+            TokenUsage(promptTokens = 100),
+            TokenUsage(promptTokens = 200, estimated = true),
+            TokenUsage(promptTokens = 10, cachedTokens = 90),
+        )
+        for (sample in readings) {
+            recorder.wrap(FakeProvider(result = sample), tag).generateText(setting, emptyList(), params)
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(true, false, false, false), dao.records.map { it.cacheReported })
+    }
+
+    @Test
+    fun anInterruptedBackgroundReplyIsMeasuredOnDelivery() = runTest {
+        val pending = BackgroundTarget(Uuid.random(), Uuid.random(), Uuid.random())
+        val stream = flow {
+            emit(StreamChunk.Usage(TokenUsage(promptTokens = 1300, cachedTokens = 1250)))
+            emit(StreamChunk.Usage(TokenUsage(completionTokens = 10)))
+        }
+        val wrapped = recorder().wrap(FakeProvider(chunks = stream), tag)
+        val request = params.copy(backgroundTarget = pending)
+        wrapped.streamText(setting, emptyList(), request).take(1).toList()
+        testScheduler.advanceUntilIdle()
+        assertTrue(dao.records.isEmpty())
+        wrapped.streamText(setting, emptyList(), request).toList()
+        testScheduler.advanceUntilIdle()
+        assertEquals("${setting.id}:${pending.messageId}", dao.records.single().backgroundKey)
+        assertEquals(10, dao.records.single().completionTokens)
+    }
+
+    @Test
+    fun resetDiscardsAnAbandonedAttempt() = runTest {
+        val provider = FakeProvider(chunks = flow {
+            emit(StreamChunk.Usage(TokenUsage(promptTokens = 1250, cachedTokens = 1024)))
+            emit(StreamChunk.ResetAttempt)
+            emit(StreamChunk.Usage(TokenUsage(promptTokens = 960, cacheReported = true)))
+        })
+        recorder().wrap(provider, tag).streamText(setting, emptyList(), params).toList()
+        testScheduler.advanceUntilIdle()
+        assertEquals(true, dao.records.single().cacheReported)
+        assertEquals(0, dao.records.single().cachedTokens)
     }
 }
 

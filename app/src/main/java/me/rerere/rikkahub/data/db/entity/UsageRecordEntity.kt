@@ -13,7 +13,7 @@ import androidx.room.PrimaryKey
  */
 @Entity(
     tableName = "usage_record",
-    indices = [Index(value = ["created_at"])]
+    indices = [Index(value = ["created_at"]), Index(value = ["background_key"], unique = true)]
 )
 data class UsageRecordEntity(
     @PrimaryKey(autoGenerate = true)
@@ -40,4 +40,10 @@ data class UsageRecordEntity(
     val completionTokens: Int,
     @ColumnInfo("cached_tokens")
     val cachedTokens: Int,
+    // null: pre-migration records did not distinguish missing readings from explicit misses.
+    @ColumnInfo("cache_reported")
+    val cacheReported: Boolean? = null,
+    // Only server jobs can be delivered again after restarting. Normal requests use NULL.
+    @ColumnInfo("background_key")
+    val backgroundKey: String? = null,
 )

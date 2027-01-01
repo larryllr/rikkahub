@@ -3,6 +3,9 @@ package me.rerere.rikkahub
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
@@ -21,15 +24,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.common.android.appTempFolder
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.kuan.KuanCatalog
+import me.rerere.rikkahub.data.kuan.KuanSession
+import me.rerere.rikkahub.data.kuan.KuanJobs
 import me.rerere.rikkahub.data.remote.ModelsDevUpdater
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.sync.BackupManager
@@ -38,12 +47,13 @@ import me.rerere.rikkahub.di.appModule
 import me.rerere.rikkahub.di.dataSourceModule
 import me.rerere.rikkahub.di.repositoryModule
 import me.rerere.rikkahub.di.viewModelModule
-import me.rerere.rikkahub.service.MediaCreationService
 import me.rerere.rikkahub.service.WebServerService
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.DatabaseUtil
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.workspace.WorkspaceManager
+import me.rerere.workspace.deleteRecursivelyNoFollow
 import org.koin.android.ext.android.get
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
@@ -103,6 +113,9 @@ class RikkaHubApp : Application() {
         // sync upload files to DB
         syncManagedFiles()
 
+        // 清理回不去的新会话留下的输入草稿
+        pruneChatDrafts()
+
         // Extract builtin skills from assets after install/update
         extractBuiltinSkills()
 
@@ -112,24 +125,13 @@ class RikkaHubApp : Application() {
         // Start WebServer if enabled in settings
         startWebServerIfEnabled()
 
-        // Resume media generations interrupted by the last process death
-        resumeMediaCreations()
         resumeMemoryConsolidation()
+        observeKuanConnectivity()
 
         // Increment launch count
         incrementLaunchCount()
 
         // Composer.setDiagnosticStackTraceMode(ComposeStackTraceMode.Auto)
-    }
-
-    private fun resumeMediaCreations() {
-        get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                get<MediaCreationService>().resumePending()
-            }.onFailure {
-                Log.e(TAG, "resumeMediaCreations failed", it)
-            }
-        }
     }
 
     private fun resumeMemoryConsolidation() {
@@ -144,6 +146,43 @@ class RikkaHubApp : Application() {
                 get<MemoryConsolidationScheduler>().resumePending()
             }.onFailure {
                 Log.e(TAG, "resumeMemoryConsolidation failed", it)
+            }
+        }
+    }
+
+    private fun observeKuanConnectivity() {
+        val signals = Channel<Unit>(Channel.CONFLATED)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_START) signals.trySend(Unit)
+                if (event == Lifecycle.Event.ON_RESUME) get<UpdateChecker>().resumeInstall()
+            }
+        )
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        connectivity?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            private var validated: Network? = null
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    if (validated != network) signals.trySend(Unit)
+                    validated = network
+                } else if (validated == network) validated = null
+            }
+
+            override fun onLost(network: Network) {
+                if (validated == network) validated = null
+            }
+        })
+        get<AppScope>().launch {
+            for (signal in signals) {
+                get<UpdateChecker>().refresh(automatic = true)
+                val session = get<KuanSession>()
+                session.recoverIfNeeded()
+                if (session.state.value.profile != null) {
+                    get<KuanJobs>().onConnected()
+                    val catalog = get<KuanCatalog>()
+                    if (catalog.state.value.error != null) catalog.refresh()
+                }
             }
         }
     }
@@ -183,7 +222,7 @@ class RikkaHubApp : Application() {
         get<AppScope>().launch(Dispatchers.IO) {
             val dir = appTempFolder
             if (dir.exists()) {
-                dir.deleteRecursively()
+                dir.deleteRecursivelyNoFollow()
             }
         }
     }
@@ -193,8 +232,19 @@ class RikkaHubApp : Application() {
             runCatching {
                 val dir = File(filesDir, FileFolders.TOOL_OUTPUTS)
                 if (dir.exists()) {
-                    dir.deleteRecursively()
+                    dir.deleteRecursivelyNoFollow()
                 }
+            }
+        }
+    }
+
+    private fun pruneChatDrafts() {
+        get<AppScope>().launch(Dispatchers.IO) {
+            runCatching {
+                val conversationRepo = get<ConversationRepository>()
+                get<ChatDraftStore>().pruneUnsaved { conversationRepo.existsConversationById(it) }
+            }.onFailure {
+                Log.e(TAG, "pruneChatDrafts failed", it)
             }
         }
     }
@@ -288,12 +338,6 @@ class RikkaHubApp : Application() {
             .setShowBadge(false)
             .build()
         notificationManager.createNotificationChannel(webServerChannel)
-
-        val mediaCreationChannel = NotificationChannelCompat
-            .Builder(MEDIA_CREATION_NOTIFICATION_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-            .setName(getString(R.string.media_creation_title))
-            .build()
-        notificationManager.createNotificationChannel(mediaCreationChannel)
 
         val memoryDreamChannel = NotificationChannelCompat
             .Builder(MEMORY_DREAM_NOTIFICATION_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)

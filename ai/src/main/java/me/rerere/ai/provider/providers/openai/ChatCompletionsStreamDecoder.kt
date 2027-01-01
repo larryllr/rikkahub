@@ -37,7 +37,11 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
 
     override fun accept(event: SseEvent): DecodeResult {
         if (finished) return DecodeResult(completed = true)
-        if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
+        if (event.data == "[DONE]") {
+            // 有的中转从不返回 finish_reason，但 [DONE] 已经说明回复是完整的；为空只留给连接提前断开
+            if (finishReason == null) finishReason = "stop"
+            return DecodeResult(finish(), completed = true)
+        }
 
         val chunks = buildList {
             event.data.trim().split("\n").filter(String::isNotBlank).forEach { line ->
@@ -167,17 +171,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     }
 
     private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        if (usage == null) return null
-        return TokenUsage(
-            promptTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            completionTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            cachedTokens = usage["prompt_tokens_details"]?.jsonObjectOrNull
-                ?.get("cached_tokens")?.jsonPrimitive?.intOrNull
-                ?: usage["cached_tokens"]?.jsonPrimitive?.intOrNull
-                ?: usage["prompt_cache_hit_tokens"]?.jsonPrimitive?.intOrNull
-                ?: 0,
-        )
+        return usage?.openAIUsage(responses = false)
     }
 
     private class ChatCompletionsStreamState {

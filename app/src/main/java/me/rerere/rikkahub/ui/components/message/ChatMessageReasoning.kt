@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -47,7 +48,11 @@ import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
+import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
+import me.rerere.rikkahub.ui.components.ui.stepIconTint
+import me.rerere.rikkahub.ui.components.ui.stepLabelColor
+import me.rerere.rikkahub.ui.components.ui.stepLabelTextStyle
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.extractThinkingTitle
@@ -80,26 +85,30 @@ private class ReasoningState(
 }
 
 @Composable
-private fun rememberReasoningState(reasoning: UIMessagePart.Reasoning): Pair<ReasoningState, Boolean> {
+private fun rememberReasoningState(
+    reasoning: UIMessagePart.Reasoning,
+    openedByUser: Boolean = false,
+    previewWhileLoading: Boolean = true,
+): Pair<ReasoningState, Boolean> {
     val settings = LocalSettings.current
     val loading = reasoning.finishedAt == null
     val scrollState = rememberScrollState()
 
-    val state = remember(reasoning.createdAt) {
+    val state = remember(reasoning.createdAt, openedByUser) {
         ReasoningState(
             scrollState = scrollState,
             initialDuration = reasoning.finishedAt?.let { it - reasoning.createdAt }
                 ?: (Clock.System.now() - reasoning.createdAt)
-        )
+        ).also { if (openedByUser) it.expandState = ReasoningCardState.Expanded }
     }
 
     LaunchedEffect(reasoning.reasoning, loading) {
         if (loading) {
-            if (!state.expandState.expanded && settings.displaySetting.showThinkingContent)
+            if (!openedByUser && !state.expandState.expanded && settings.displaySetting.showThinkingContent && previewWhileLoading)
                 state.expandState = ReasoningCardState.Preview
             scrollState.animateScrollTo(scrollState.maxValue)
         } else {
-            if (state.expandState.expanded) {
+            if (!openedByUser && state.expandState.expanded) {
                 state.expandState = if (settings.displaySetting.autoCloseThinking)
                     ReasoningCardState.Collapsed
                 else
@@ -197,34 +206,44 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     assistant: Assistant?,
     fadeHeight: Float = 64f,
     collapsedAdaptiveWidth: Boolean = false,
+    openedByUser: Boolean = false,
 ) {
-    val (state, loading) = rememberReasoningState(reasoning)
+    val previewWhileLoading = style == ChainOfThoughtStyle.CARD
+    val (state, loading) = rememberReasoningState(
+        reasoning = reasoning,
+        openedByUser = openedByUser,
+        previewWhileLoading = previewWhileLoading,
+    )
     val thinkingTitle = reasoning.reasoning.extractThinkingTitle()
     val showThinkingTitle = loading && thinkingTitle != null
     val chatFontFamily = LocalTextStyle.current.fontFamily
 
     ControlledChainOfThoughtStep(
         expanded = state.expandState == ReasoningCardState.Expanded,
-        onExpandedChange = { state.onExpandedChange(it, loading) },
+        onExpandedChange = { state.onExpandedChange(it, loading && previewWhileLoading && !openedByUser) },
         icon = {
             Icon(
                 imageVector = HugeIcons.Idea01,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.secondary,
+                tint = stepIconTint(cardTint = MaterialTheme.colorScheme.secondary),
             )
         },
         label = {
             if (showThinkingTitle) {
-                ReasoningTitle(title = thinkingTitle!!)
+                ReasoningTitle(
+                    title = thinkingTitle!!,
+                    style = stepLabelTextStyle.copy(fontFamily = chatFontFamily),
+                    color = stepLabelColor(),
+                )
             } else {
                 Text(
                     text = stringResource(
                         R.string.deep_thinking_seconds,
                         state.duration.toDouble(DurationUnit.SECONDS).toFloat()
                     ),
-                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = chatFontFamily),
-                    color = MaterialTheme.colorScheme.secondary,
+                    style = stepLabelTextStyle.copy(fontFamily = chatFontFamily),
+                    color = stepLabelColor(),
                     modifier = Modifier.shimmer(isLoading = loading),
                 )
             }
@@ -234,7 +253,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                 Text(
                     text = state.duration.toString(DurationUnit.SECONDS, 1),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = chatFontFamily),
-                    color = MaterialTheme.colorScheme.secondary,
+                    color = stepLabelColor(),
                     modifier = Modifier.shimmer(isLoading = loading),
                 )
             }
@@ -256,8 +275,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
 
 
 @Composable
-private fun ReasoningTitle(title: String) {
-    val chatFontFamily = LocalTextStyle.current.fontFamily
+private fun ReasoningTitle(title: String, style: TextStyle, color: Color) {
     AnimatedContent(
         targetState = title,
         transitionSpec = {
@@ -268,8 +286,8 @@ private fun ReasoningTitle(title: String) {
     ) {
         Text(
             text = it,
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = chatFontFamily),
-            color = MaterialTheme.colorScheme.secondary,
+            style = style,
+            color = color,
             modifier = Modifier
                 .padding(horizontal = 4.dp)
                 .shimmer(true),

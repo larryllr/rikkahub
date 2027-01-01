@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonNull
@@ -21,7 +20,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -56,19 +54,19 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
+import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
-import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.stringSafe
+import me.rerere.ai.util.sseFailure
+import me.rerere.ai.util.toHttpException
+import me.rerere.ai.util.toJsonRequestBody
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -129,7 +127,7 @@ class ResponseAPI(
         val request = Request.Builder()
             .url(endpoint.url)
             .apply { endpoint.configureRequest(this) }
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+            .post(requestBody.toJsonRequestBody())
             .addHeader("Content-Type", "application/json")
             .build()
 
@@ -138,11 +136,12 @@ class ResponseAPI(
         // await() waits for the response headers; reading the body can still block.
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                throw Exception("Failed to get response: ${response.code} ${response.body.string()}")
+                val body = response.body.string()
+                throw response.toHttpException(body, "Failed to get response: ${response.code} $body")
             }
 
             val bodyStr = response.body.string()
-            Log.i(TAG, "generateText: $bodyStr")
+            logResponseContent(TAG) { "generateText: $bodyStr" }
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             parseResponseOutput(bodyJson)
         }
@@ -162,7 +161,7 @@ class ResponseAPI(
         val request = Request.Builder()
             .url(endpoint.url)
             .apply { endpoint.configureRequest(this) }
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+            .post(requestBody.toJsonRequestBody())
             .build()
 
         logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
@@ -184,7 +183,7 @@ class ResponseAPI(
                 type: String?,
                 data: String
             ) {
-                Log.d(TAG, "onEvent: $id/$type $data")
+                logResponseContent(TAG) { "onEvent: $id/$type $data" }
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
@@ -195,25 +194,12 @@ class ResponseAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
                 t?.printStackTrace()
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
-                val bodyRaw = response?.body?.stringSafe()
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        println(bodyElement)
-                        exception = bodyElement.parseErrorDetail()
-                        Log.i(TAG, "onFailure: $exception")
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
-                } finally {
-                    close(exception)
-                }
+                val exception = sseFailure(t, response)
+                logResponseContent(TAG) { "onFailure: $exception" }
+                close(exception)
             }
 
             override fun onClosed(eventSource: EventSource) {
@@ -256,8 +242,17 @@ class ResponseAPI(
             val systemRole = capabilities.systemMessageRole
             if (systemPrompt != null && systemRole == null) put("instructions", systemPrompt)
 
+            val functionTools = buildFunctionTools(params)
+
             // messages
             putJsonArray("input") {
+                if (functionTools.isNotEmpty() && capabilities.functionToolsInInput) {
+                    add(buildJsonObject {
+                        put("type", "additional_tools")
+                        put("role", "developer")
+                        put("tools", functionTools)
+                    })
+                }
                 if (!systemPrompt.isNullOrEmpty() && systemRole != null) {
                     add(buildJsonObject {
                         put("role", systemRole)
@@ -278,62 +273,61 @@ class ResponseAPI(
                 }
                 if (reasoning.isNotEmpty()) put("reasoning", reasoning)
             }
-            if (capabilities.supportEncryptedContent &&
-                (reasoningModel || capabilities.alwaysIncludeEncryptedContent)) {
-                put("include", buildJsonArray {
+            val include = buildJsonArray {
+                if (capabilities.supportEncryptedContent &&
+                    (reasoningModel || capabilities.alwaysIncludeEncryptedContent)) {
                     add("reasoning.encrypted_content")
-                })
+                }
+                if (capabilities.supportsWebSearchSources && BuiltInTools.Search in params.model.tools) {
+                    add("web_search_call.action.sources")
+                }
             }
+            if (include.isNotEmpty()) put("include", include)
             // 会话 ID 作为 prompt_cache_key，同一会话的请求能命中提示缓存
             params.sessionId?.let { put("prompt_cache_key", it) }
 
             // tools
             // Response API 的 tools 是扁平数组, 函数工具和内置工具可以共存, 必须写在同一个 key 下,
             // 否则后写入的会覆盖前者
-            val useFunctionTools =
-                params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
-            if (useFunctionTools || params.model.tools.isNotEmpty()) {
-                putJsonArray("tools") {
-                    if (useFunctionTools) {
-                        params.tools.forEach { tool ->
+            val topLevelTools = buildJsonArray {
+                if (!capabilities.functionToolsInInput) functionTools.forEach { add(it) }
+                // built-in tools
+                params.model.tools.forEach { builtInTool ->
+                    when (builtInTool) {
+                        BuiltInTools.Search -> {
                             add(buildJsonObject {
-                                put("type", "function")
-                                put("name", tool.name)
-                                put("description", tool.description)
-                                put(
-                                    "parameters",
-                                    json.encodeToJsonElement(
-                                        tool.parameters()
-                                    )
-                                )
-                                // Response API 不传 strict 时默认按严格模式处理, 会把 schema 里的可选字段全部变成必填,
-                                // 模型只能给本应省略的字段硬填默认值 (0 / "" / []), 导致工具参数校验失败
-                                put("strict", false)
+                                put("type", "web_search")
                             })
                         }
-                    }
-                    // built-in tools
-                    params.model.tools.forEach { builtInTool ->
-                        when (builtInTool) {
-                            BuiltInTools.Search -> {
-                                add(buildJsonObject {
-                                    put("type", "web_search")
-                                })
-                            }
 
-                            BuiltInTools.UrlContext -> {} // not supported
+                        BuiltInTools.UrlContext -> {} // not supported
 
-                            BuiltInTools.ImageGeneration -> {
-                                add(buildJsonObject {
-                                    put("type", "image_generation")
-                                    put("model", "gpt-image-2.5-sunburst")
-                                })
-                            }
+                        BuiltInTools.ImageGeneration -> if (capabilities.supportsImageGenerationTool) {
+                            add(buildJsonObject {
+                                put("type", "image_generation")
+                                put("model", "gpt-image-2.5-sunburst")
+                            })
                         }
                     }
                 }
             }
+            if (topLevelTools.isNotEmpty()) put("tools", topLevelTools)
         }.mergeCustomBody(params.customBody)
+    }
+
+    private fun buildFunctionTools(params: TextGenerationParams): JsonArray = buildJsonArray {
+        if (ModelAbility.TOOL !in params.model.abilities) return@buildJsonArray
+        params.tools.forEach { tool ->
+            add(buildJsonObject {
+                put("type", "function")
+                put("name", tool.name)
+                put("description", tool.description)
+                put("parameters", json.encodeToJsonElement(tool.parameters()))
+                // Response API 不传 strict 时默认按严格模式处理, 会把 schema 里的可选字段全部变成必填,
+                // 模型只能给本应省略的字段硬填默认值 (0 / "" / []), 导致工具参数校验失败
+                put("strict", false)
+            })
+        }
     }
 
     internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
@@ -419,6 +413,14 @@ class ResponseAPI(
                             }
 
                             is UIMessagePart.Image -> {
+                                if (contentBuffer.isNotEmpty()) {
+                                    addContentItem(MessageRole.ASSISTANT, contentBuffer)
+                                    contentBuffer.clear()
+                                }
+                                addContentItem(MessageRole.USER, listOf(part))
+                            }
+
+                            is UIMessagePart.Document -> if (part.url.isKuanAssetRef()) {
                                 if (contentBuffer.isNotEmpty()) {
                                     addContentItem(MessageRole.ASSISTANT, contentBuffer)
                                     contentBuffer.clear()
@@ -535,7 +537,9 @@ class ResponseAPI(
     }
 
     private fun JsonArrayBuilder.addUserItems(message: UIMessage) {
-        val contentParts = message.parts.filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
+        val contentParts = message.parts.filter {
+            it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Document && it.url.isKuanAssetRef()
+        }
         if (contentParts.isNotEmpty()) {
             addContentItem(message.role, contentParts)
         }
@@ -562,7 +566,10 @@ class ResponseAPI(
 
                             is UIMessagePart.Image -> {
                                 add(buildJsonObject {
-                                    part.encodeBase64().onSuccess { encodedImage ->
+                                    if (part.url.isKuanAssetRef()) {
+                                        put("type", "input_image")
+                                        put("image_url", part.url)
+                                    } else part.encodeBase64().onSuccess { encodedImage ->
                                         put("type", "input_image")
                                         put("image_url", encodedImage.base64)
                                     }.onFailure {
@@ -573,6 +580,12 @@ class ResponseAPI(
                                 })
                             }
 
+                            is UIMessagePart.Document -> if (part.url.isKuanAssetRef()) add(buildJsonObject {
+                                put("type", "input_file")
+                                put("file_data", part.url)
+                                put("filename", part.fileName)
+                                put("mime_type", part.mime)
+                            })
                             else -> {}
                         }
                     }
@@ -582,7 +595,6 @@ class ResponseAPI(
     }
 
     internal fun parseResponseOutput(jsonObject: JsonObject): TextGenerationResult {
-        println(jsonObject)
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
         val parts = arrayListOf<UIMessagePart>()
 
@@ -702,15 +714,7 @@ class ResponseAPI(
     }
 
     private fun parseTokenUsage(jsonObject: JsonObject?): TokenUsage? {
-        if (jsonObject == null) return null
-        return TokenUsage(
-            promptTokens = jsonObject["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            completionTokens = jsonObject["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            totalTokens = jsonObject["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            cachedTokens =
-            jsonObject["input_tokens_details"]?.jsonObjectOrNull?.get("cached_tokens")?.jsonPrimitive?.intOrNull
-                ?: 0
-        )
+        return jsonObject?.openAIUsage(responses = true)
     }
 }
 
@@ -770,7 +774,7 @@ private fun isModelAllowTemperature(model: Model): Boolean {
 }
 
 private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-    val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image }.size
+    val gonnaSend = count { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Document && it.url.isKuanAssetRef() }
     val texts = filter { it is UIMessagePart.Text }.size
     return gonnaSend == texts && texts == 1
 }
@@ -778,12 +782,17 @@ private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
 internal data class ResponseProviderCapabilities(
     val supportsReasoningSummary: Boolean = true,
     val supportEncryptedContent: Boolean = true,
+    val supportsWebSearchSources: Boolean = false,
     // 不为 null 时 system 提示以这个角色的消息放在 input 开头，不用 instructions 字段
     val systemMessageRole: String? = null,
     // 是否接受 temperature、top_p 和 max_output_tokens
     val supportsSamplingParams: Boolean = true,
     // 非推理模型也请求加密推理内容：不保存会话时，自带推理的模型要靠它接上多轮推理
     val alwaysIncludeEncryptedContent: Boolean = false,
+    // 函数工具放在 input 开头的 additional_tools 里，不放进顶层 tools
+    val functionToolsInInput: Boolean = false,
+    // 是否支持服务端的 image_generation 工具
+    val supportsImageGenerationTool: Boolean = true,
     // 推理档位对应的 reasoning.effort（参数依次是档位、模型 id），返回 null 时不带
     val reasoningEffort: (
         ReasoningLevel,
@@ -793,6 +802,7 @@ internal data class ResponseProviderCapabilities(
 
 internal fun resolveResponseProviderCapabilities(host: String): ResponseProviderCapabilities {
     return when (host) {
+        "api.openai.com" -> ResponseProviderCapabilities(supportsWebSearchSources = true)
         "ark.cn-beijing.volces.com" -> ResponseProviderCapabilities(
             supportsReasoningSummary = false,
             supportEncryptedContent = false

@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -93,6 +94,7 @@ import me.rerere.hugeicons.stroke.ArrowUp02
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Fullscreen
+import me.rerere.hugeicons.stroke.QuoteUp
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
@@ -115,6 +117,7 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.utils.SoundEffectPlayer
+import me.rerere.rikkahub.utils.stripMarkdown
 import org.koin.compose.koinInject
 import me.rerere.rikkahub.ui.pages.chat.VoicePhase
 import me.rerere.rikkahub.ui.pages.chat.VoiceSessionState
@@ -305,7 +308,12 @@ fun ChatInput(
                                 )
 
                                 // Reasoning
-                                if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+                                val managedEfforts = chatModel?.serverReasoningLevels
+                                if (managedEfforts != null) {
+                                    ManagedReasoningButton(managedEfforts, assistant.providerReasoningEffort) {
+                                        onUpdateAssistant(assistant.copy(providerReasoningEffort = it))
+                                    }
+                                } else if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
                                     ReasoningButton(
                                         reasoningLevel = assistant.reasoningLevel,
                                         onUpdateReasoningLevel = {
@@ -358,7 +366,8 @@ fun ChatInput(
                             )
                         }
 
-                        if (loading) {
+                        // 录音中熄屏会截断语音输入；两种情况共用一个，各放一个的话先结束的那个会清掉亮屏标记
+                        if (loading || asrState.isRecording) {
                             KeepScreenOn()
                         }
 
@@ -383,6 +392,7 @@ fun ChatInput(
 
     ModelListSheet(
         state = modelListState,
+        kuanGroups = true,
         onSelect = onUpdateChatModel,
     )
 }
@@ -522,6 +532,10 @@ private fun TextInputRow(
             }
         }
 
+        state.quote?.let { quote ->
+            QuoteRow(quote = quote, onRemove = state::clearQuote)
+        }
+
         var isFocused by remember { mutableStateOf(false) }
         var isFullScreen by remember { mutableStateOf(false) }
         var completionList by remember { mutableStateOf<ChatCompletionList?>(null) }
@@ -616,6 +630,7 @@ private fun TextInputRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("chat_input")
+                .focusRequester(state.focusRequester)
                 .contentReceiver(receiveContentListener)
                 .onFocusChanged {
                     isFocused = it.isFocused
@@ -673,6 +688,47 @@ private fun TextInputRow(
         if (isEditingReasoning && reasoningState != null) {
             FullScreenEditor(textState = reasoningState, placeholder = stringResource(R.string.chat_input_reasoning_placeholder)) {
                 isEditingReasoning = false
+            }
+        }
+    }
+}
+
+/** 输入框上方显示要引用回复的文字 */
+@Composable
+private fun QuoteRow(quote: String, onRemove: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = HugeIcons.QuoteUp,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = remember(quote) { quote.stripMarkdown() },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            IconButton(onClick = onRemove) {
+                Icon(
+                    imageVector = HugeIcons.Cancel01,
+                    contentDescription = stringResource(R.string.chat_input_remove_quote),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

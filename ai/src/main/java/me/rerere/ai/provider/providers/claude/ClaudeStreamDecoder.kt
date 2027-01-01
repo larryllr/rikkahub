@@ -192,6 +192,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
             completionTokens = completionTokens,
             totalTokens = promptTokens + completionTokens,
             cachedTokens = cachedInputTokens,
+            cacheReported = usageJson["cache_read_input_tokens"]?.jsonPrimitive?.intOrNull != null,
         )
     }
 

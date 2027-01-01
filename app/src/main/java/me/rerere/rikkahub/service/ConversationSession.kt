@@ -144,12 +144,13 @@ class ConversationSession(
     /**
      * 只更新部分列的元数据：改内存，再按列落库，不重写消息节点。
      * 修改和落库都在 [flush] 的锁内进行，落库的先后与内存修改的先后一致。
+     * [transform] 返回 null 时不修改内存或数据库。
      *
      * @param expectedIncarnation 跨挂起点的操作在开始时记下的 [incarnation]。[replace] 在同一把锁内递增它，
      * 所以在锁内比较才可靠：会话在这期间被删除或整条换掉时不写入，返回 false
      */
     internal suspend fun updateMetadata(
-        transform: (Conversation) -> Conversation,
+        transform: (Conversation) -> Conversation?,
         persist: suspend (Conversation) -> Unit,
         expectedIncarnation: Int = incarnation,
     ): Boolean {
@@ -157,7 +158,8 @@ class ConversationSession(
             if (incarnation != expectedIncarnation) return@withLock false
             val (before, updated) = synchronized(this) {
                 val before = _state.value
-                before to update(transform)
+                val updated = tryUpdate(transform) ?: return@withLock false
+                before to updated
             }
             persist(updated)
             // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；

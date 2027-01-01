@@ -143,6 +143,35 @@ class ConversationInboxTest {
     }
 
     @Test
+    fun `new input resumes a queue waiting for a server job in order`() {
+        val queue = ConversationInbox()
+        queue.enqueue(text("waiting"))
+        queue.pause(waitingForKuanJob = true)
+        queue.resumeForNewMessage()
+        queue.enqueue(text("new"))
+        assertEquals(text("waiting"), queue.nextMessage()!!.parts)
+        assertEquals(text("new"), queue.nextMessage()!!.parts)
+    }
+
+    @Test
+    fun `server reconnection resumes deferred input but preserves an explicit pause`() {
+        val queue = ConversationInbox()
+        queue.enqueue(text("deferred"))
+        val input = checkNotNull(queue.nextMessage())
+        queue.defer(input)
+        assertNull(queue.nextMessage())
+        queue.resumeAfterKuanRecovery()
+        assertEquals(input, queue.nextMessage())
+
+        queue.pause()
+        queue.pause(waitingForKuanJob = true)
+        queue.enqueue(text("stopped"))
+        queue.resumeAfterKuanRecovery()
+        queue.resumeForNewMessage()
+        assertNull(queue.nextMessage())
+    }
+
+    @Test
     fun `late edit cannot recreate a removed or dispatched message`() {
         val queue = ConversationInbox()
         queue.enqueue(text("first"))

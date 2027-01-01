@@ -19,6 +19,7 @@ import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidator
 import me.rerere.rikkahub.data.ai.RequestLoggingInterceptor
+import me.rerere.rikkahub.data.ai.ToolApprovalReviewer
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.account.ProviderAccountManager
@@ -26,6 +27,16 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.transformers.AssistantTemplateLoader
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.kuan.KuanApi
+import me.rerere.rikkahub.data.kuan.KuanAssets
+import me.rerere.rikkahub.data.kuan.KuanCatalog
+import me.rerere.rikkahub.data.kuan.KuanJobs
+import me.rerere.rikkahub.data.kuan.KuanFiles
+import me.rerere.rikkahub.data.kuan.KuanHistory
+import me.rerere.rikkahub.data.kuan.KuanOperations
+import me.rerere.rikkahub.data.kuan.KuanProvider
+import me.rerere.rikkahub.data.kuan.KuanSession
+import me.rerere.rikkahub.data.kuan.KuanStudioTasks
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
@@ -40,9 +51,11 @@ import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.S3Sync
 import me.rerere.rikkahub.data.sync.webdav.WebDavSync
 import me.rerere.rikkahub.service.memoryDreamKeepAlive
+import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 import me.rerere.search.SearchService
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import org.koin.dsl.module
 import retrofit2.Retrofit
@@ -51,10 +64,27 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * 强制 HTTP/1.1 的开关，给 HTTP/2 兼容性不好的代理环境用。
+ * 放在 SharedPreferences 里：OkHttpClient 在启动时就会构建，那时 Settings 可能还没读完，协议只能在构建时同步决定，改了要重启才生效
+ */
+const val FORCE_HTTP1_PREFERENCE = "network_force_http1"
+
 val dataSourceModule = module {
     single {
         SettingsStore(context = get(), scope = get())
     }
+
+    single { KuanApi() }
+    single { KuanSession(get(), get(), get()) }
+    single { KuanCatalog(get(), get(), get(), get()) }
+    single { KuanAssets(get(), get(), get(), get()) }
+    single { KuanOperations(get(), get()) }
+    single { KuanJobs(get(), get(), get()) }
+    single { KuanFiles(get(), get(), get(), get()) }
+    single { KuanHistory(get(), get(), get(), get(), get(), get()) }
+    single { KuanProvider(get(), get(), get(), get(), get()) }
+    single { KuanStudioTasks(get(), get(), get()) }
 
     single {
         val context: Context = get()
@@ -167,6 +197,10 @@ val dataSourceModule = module {
         ConversationMetaGenerator(context = get(), providerManager = get(), usageRecorder = get())
     }
 
+    single {
+        ToolApprovalReviewer(context = get(), providerManager = get(), usageRecorder = get())
+    }
+
     single<OkHttpClient> {
         val settingsStore: SettingsStore = get()
         val acceptLang = AcceptLanguageBuilder.fromAndroid(get())
@@ -190,6 +224,11 @@ val dataSourceModule = module {
             .followSslRedirects(true)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
+            .apply {
+                if (get<Context>().readBooleanPreference(FORCE_HTTP1_PREFERENCE, false)) {
+                    protocols(listOf(Protocol.HTTP_1_1))
+                }
+            }
             .addInterceptor { chain ->
                 val networkSetting = settingsStore.settingsFlow.value.networkSetting
                 val currentProxySetting = Triple(
@@ -208,7 +247,7 @@ val dataSourceModule = module {
                 if (originalRequest.header(HttpHeaders.UserAgent) == null) {
                     val userAgent = settingsStore.settingsFlow.value.networkSetting.userAgent
                         .trim()
-                        .ifEmpty { "RikkaHub-Android/${BuildConfig.VERSION_NAME}" }
+                        .ifEmpty { "KuanAPI-Android/${BuildConfig.VERSION_NAME}" }
                     requestBuilder.addHeader(HttpHeaders.UserAgent, userAgent)
                 }
 
@@ -258,7 +297,9 @@ val dataSourceModule = module {
     }
 
     single {
-        ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>())
+        ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>()).apply {
+            registerProvider("kuan", get<KuanProvider>())
+        }
     }
 
     single { BackupManager(context = get(), database = get(), settingsStore = get(), json = get()) }

@@ -9,8 +9,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.google.services)
-    alias(libs.plugins.firebase.crashlytics)
     alias(libs.plugins.baselineprofile)
 }
 
@@ -23,11 +21,17 @@ android {
     }
 
     defaultConfig {
-        applicationId = "me.rerere.rikkahub"
+        applicationId = "com.kuanapi.app.nativepreview"
         minSdk = 26
         targetSdk = 37
-        versionCode = 198
-        versionName = "3.3.1"
+        versionCode = 23
+        versionName = "2.0.20"
+        val updateManifest = providers.gradleProperty("kuanUpdateManifest")
+            .orElse("https://kuanapi.kuankuan.de5.net/downloads/mobile-native/latest.json").get()
+        require(updateManifest.isEmpty() || updateManifest.matches(Regex("https://[a-zA-Z0-9./_-]+"))) {
+            "kuanUpdateManifest must be an HTTPS manifest URL without credentials or query parameters"
+        }
+        buildConfigField("String", "KUAN_UPDATE_MANIFEST", "\"$updateManifest\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -70,12 +74,22 @@ android {
                     keyPassword = keyPasswordValue
                 }
             }
+
+            providers.environmentVariable("KUAN_PREVIEW_KEYSTORE").orNull?.let { path ->
+                storeFile = file(path)
+                storePassword = providers.environmentVariable("KUAN_PREVIEW_STORE_PASSWORD").get()
+                keyAlias = "kuan-native-preview"
+                keyPassword = storePassword
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile != null) {
+                signingConfig = releaseSigning
+            }
             optimization {
                 enable = true
             }
@@ -84,6 +98,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            buildConfigField("String", "KUAN_UPDATE_MANIFEST", "\"\"")
             buildConfigField("String", "VERSION_NAME", "\"${android.defaultConfig.versionName}\"")
             buildConfigField("String", "VERSION_CODE", "\"${android.defaultConfig.versionCode}\"")
         }
@@ -116,7 +131,8 @@ android {
     androidResources {
         generateLocaleConfig = true
         // 只保留 app 自己翻译过的语言，依赖库（AndroidX、GMS 等）带的其他语言资源不打包
-        localeFilters += listOf("en", "ar", "de", "ja", "ko", "ko-rKR", "ru", "zh", "zh-rTW")
+        // 库的简体中文放在 values-zh-rCN，只写 zh 会被滤掉，TalkBack 就会读出英文的 Close sheet、Not selected 等
+        localeFilters += listOf("en", "ar", "de", "ja", "ko", "ko-rKR", "ru", "th", "zh", "zh-rCN", "zh-rTW")
     }
     packaging {
         jniLibs {
@@ -220,11 +236,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.navigation3)
     implementation(libs.androidx.material3.adaptive.navigation3)
 
-    // Firebase
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.analytics)
-    implementation(libs.firebase.crashlytics)
-
     // DataStore
     implementation(libs.androidx.datastore.preferences)
 
@@ -321,7 +332,7 @@ dependencies {
     implementation(libs.bettertext.highlight)
 
     // mcp
-    implementation(libs.modelcontextprotocol.kotlin.sdk)
+    implementation(libs.mcp4k)
 
     // jmDNS (mDNS/Bonjour for .local hostname)
     implementation(libs.jmdns)

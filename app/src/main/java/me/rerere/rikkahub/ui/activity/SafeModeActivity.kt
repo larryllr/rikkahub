@@ -224,7 +224,7 @@ class SafeModeActivity : ComponentActivity() {
                             onClick = {
                                 val timestamp = LocalDateTime.now()
                                     .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-                                exportLauncher.launch("rikkahub_backup_$timestamp.zip")
+                                exportLauncher.launch("kuanapi_backup_$timestamp.zip")
                             },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth()
@@ -290,6 +290,11 @@ class SafeModeActivity : ComponentActivity() {
                                     Text(stringResource(R.string.safe_mode_copy))
                                 }
                             }
+                            Text(
+                                text = stringResource(R.string.safe_mode_report_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()

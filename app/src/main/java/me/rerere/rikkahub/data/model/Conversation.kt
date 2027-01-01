@@ -4,9 +4,12 @@ import android.net.Uri
 import androidx.core.net.toUri
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.ModelSnapshot
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.InstantSerializer
@@ -37,7 +40,13 @@ data class Conversation(
     // 所属文件夹（助手内分组），null 表示未归入任何文件夹
     val folderId: Uuid? = null,
     @Transient
-    val newConversation: Boolean = false
+    val newConversation: Boolean = false,
+    // The title itself is persisted; only the current session may refine it automatically.
+    @Transient
+    internal val provisionalTitle: Boolean = false,
+    // 列表查询带出的最后一条消息摘要，只读；保存时会按 messageNodes 重新计算，不读这个字段
+    @Transient
+    val preview: String = "",
 ) {
     val files: List<Uri>
         get() = messageNodes
@@ -165,10 +174,19 @@ fun Conversation.lastContextTokens(): Int? {
 }
 
 /** 在 [afterNodeId] 节点之后插入压缩检查点；该节点已不存在时返回 null。 */
-internal fun Conversation.insertContextCheckpoint(afterNodeId: Uuid, summary: String): Conversation? {
+private const val MANUAL_CHECKPOINT = "context:manual"
+
+internal val UIMessage.isManualContextCheckpoint: Boolean
+    get() = isContextCheckpoint && parts.filterIsInstance<UIMessagePart.Text>().any {
+        it.metadata?.get(MANUAL_CHECKPOINT) == JsonPrimitive(true)
+    }
+
+internal fun Conversation.insertContextCheckpoint(afterNodeId: Uuid, summary: String, manual: Boolean = false): Conversation? {
     val index = messageNodes.indexOfFirst { it.id == afterNodeId }
     if (index == -1) return null
-    val checkpoint = UIMessage.user(summary).copy(isContextCheckpoint = true).toMessageNode()
+    val metadata = if (manual) JsonObject(mapOf(MANUAL_CHECKPOINT to JsonPrimitive(true))) else null
+    val checkpoint = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(summary, metadata)),
+        isContextCheckpoint = true).toMessageNode()
     return copy(
         messageNodes =
         messageNodes.subList(0, index + 1) + checkpoint + messageNodes.subList(index + 1, messageNodes.size),
@@ -197,6 +215,27 @@ internal fun Conversation.withoutUnresumableToolCalls(untilNode: Int = messageNo
         node.copy(messages = messages, selectIndex = (node.selectIndex - 1).coerceIn(messages.indices))
     }
     return if (nodes == messageNodes) this else copy(messageNodes = nodes)
+}
+
+/**
+ * 自动审批关闭后，把接下来要继续的回复里还没执行的自动放行调用改回等待用户审批。
+ *
+ * 同一批里有别的调用在等审批时，已经放行的调用也留着没执行，这期间开关可能被关掉。
+ * 要继续的回复是末尾的节点；[regenerateNodeId] 不为空时是它前面的那个。
+ */
+internal fun Conversation.revokeAutoApprovals(regenerateNodeId: Uuid? = null): Conversation {
+    val untilNode = regenerateNodeId?.let { id -> messageNodes.indexOfFirst { it.id == id } }?.takeIf { it != -1 }
+    val node = messageNodes.getOrNull((untilNode ?: messageNodes.size) - 1) ?: return this
+    val message = node.currentMessage
+    val parts = message.parts.map { part ->
+        val state = (part as? UIMessagePart.Tool)?.takeIf { !it.isExecuted }?.approvalState
+        if (state is ToolApprovalState.AutoApproved) {
+            part.copy(approvalState = ToolApprovalState.Pending(state.reason))
+        } else {
+            part
+        }
+    }
+    return if (parts == message.parts) this else upsertMessage(node.id, message.copy(parts = parts))
 }
 
 fun UIMessage.toMessageNode(): MessageNode {
@@ -258,3 +297,31 @@ internal fun UIMessagePart.mapLocalFileUrls(transform: (String) -> String): UIMe
         else -> this
     }
 }
+
+private const val PREVIEW_MAX_LENGTH = 100
+
+// 摘要里不需要的 Markdown 标记：代码围栏、行内代码、粗体/删除线、标题和引用的前缀、链接和图片
+private val PreviewMarkdownNoise =
+    Regex("""```[\w-]*|`|\*\*|__|~~|^\s{0,3}#{1,6}\s+|^\s{0,3}>\s?|!?\[([^\]]*)]\([^)]*\)""", RegexOption.MULTILINE)
+private val PreviewWhitespace = Regex("""\s+""")
+
+/**
+ * 会话列表显示的最后一条消息摘要：从最新的消息往前，取第一条有文字的用户或助手消息，
+ * 去掉常见的 Markdown 标记并压成一行。还在思考、只有工具调用或图片的消息会被跳过。
+ */
+fun conversationPreview(messagesNewestFirst: Sequence<UIMessage>): String = messagesNewestFirst
+    .filter { (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) && !it.isContextCheckpoint }
+    .map { it.toText().toPreviewLine() }
+    .firstOrNull { it.isNotEmpty() }
+    .orEmpty()
+
+/** 按当前选中的分支算出的最后一条消息摘要 */
+fun Conversation.computePreview(): String = conversationPreview(
+    messageNodes.asReversed().asSequence().mapNotNull { it.messages.getOrNull(it.selectIndex) }
+)
+
+private fun String.toPreviewLine(): String = take(PREVIEW_MAX_LENGTH * 20)
+    .replace(PreviewMarkdownNoise) { it.groupValues[1] }
+    .replace(PreviewWhitespace, " ")
+    .trim()
+    .take(PREVIEW_MAX_LENGTH)

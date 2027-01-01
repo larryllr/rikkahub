@@ -147,6 +147,27 @@ class ConversationConfigTest {
     }
 
     @Test
+    fun `missing managed model never falls back to an unrelated group or user provider`() {
+        val scope = "${Uuid.random()}/1/WORK"
+        val managed = settings().copy(
+            providers = listOf(
+                ProviderSetting.OpenAI(models = listOf(modelA), managedGroup = scope),
+                ProviderSetting.OpenAI(models = listOf(modelB)),
+            ),
+        )
+        val bound = conversation().bindConfig(managed)
+        assertEquals(scope, bound.config?.managedGroup)
+        val without = settings(assistant.copy(chatModelId = modelB.id)).copy(
+            providers = listOf(ProviderSetting.OpenAI(models = listOf(modelB))),
+        )
+        assertNull(without.getChatModelOf(bound))
+        assertSame(bound, bound.bindConfig(without))
+        val switched = bound.withAssistantUpdate(assistant.copy(chatModelId = modelB.id), without)
+        assertNull(switched.config?.managedGroup)
+        assertEquals(modelB, without.getChatModelOf(switched))
+    }
+
+    @Test
     fun `bound conversation drops references to removed items`() {
         val bound = conversation().bindConfig(settings())
         val emptied = settings().copy(mcpServers = emptyList(), modeInjections = emptyList(), lorebooks = emptyList())
@@ -202,11 +223,27 @@ class ConversationConfigTest {
         val bound = conversation().bindConfig(settings()).copy(workspaceCwd = "/workspace/project")
         val assistantView = settings().getAssistantOf(bound)
 
-        val sameWorkspace = bound.withAssistantUpdate(assistantView.copy(reasoningLevel = ReasoningLevel.LOW), settings())
+        val sameWorkspace = bound.withAssistantUpdate(
+            assistantView.copy(reasoningLevel = ReasoningLevel.LOW),
+            settings()
+        )
         val otherWorkspace = bound.withAssistantUpdate(assistantView.copy(workspaceId = Uuid.random()), settings())
 
         assertEquals("/workspace/project", sameWorkspace.workspaceCwd)
         assertNull(otherWorkspace.workspaceCwd)
+    }
+
+    @Test
+    fun `extra workspaces stay on the conversation and keep the working directory`() {
+        val bound = conversation().bindConfig(settings()).copy(workspaceCwd = "/workspace/project")
+        val extra = Uuid.random()
+        val updated = settings().getAssistantOf(bound).copy(extraWorkspaceIds = setOf(extra))
+
+        val conversation = bound.withAssistantUpdate(updated, settings())
+
+        assertEquals(setOf(extra), settings().getAssistantOf(conversation).extraWorkspaceIds)
+        assertEquals("/workspace/project", conversation.workspaceCwd)
+        assertEquals(assistant, updated.withoutConversationFields(bound, assistant))
     }
 
     @Test

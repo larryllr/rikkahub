@@ -4,6 +4,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.merge
+import me.rerere.ai.core.sum
 import me.rerere.ai.util.KeyRoulette
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -30,6 +32,25 @@ class ChatCompletionsUsageParsingTest {
         )
         method.isAccessible = true
         return method.invoke(api, usage) as TokenUsage?
+    }
+
+    @Test
+    fun estimatesAndCacheMissesAreNotInterchangeable() {
+        fun reading(payload: String) = Json.parseToJsonElement(payload).jsonObject.openAIUsage(responses = true)
+        val hit = reading("""{"input_tokens":2000,"input_tokens_details":{"cached_tokens":1500}}""")
+        val miss = reading("""{"input_tokens":2048,"prompt_tokens_details":{"cached_tokens":0}}""")
+        val unknown = reading("""{"input_tokens":2000}""")
+        val estimate = reading("""{"usage_source":"adapter_estimate","prompt_tokens":1400,"cached_tokens":20}""")
+        assertEquals(1500, hit.cachedTokens)
+        assertEquals(true, hit.cacheReported)
+        assertEquals(true, miss.cacheReported)
+        assertEquals(false, unknown.cacheReported)
+        assertEquals(0, hit.merge(miss).cachedTokens)
+        assertEquals(1500, hit.merge(unknown).cachedTokens)
+        assertEquals(false, hit.sum(unknown)?.cacheReported)
+        assertEquals(false, estimate.cacheReported)
+        assertEquals(0, estimate.cachedTokens)
+        assertEquals(true, estimate.estimated)
     }
 
     // #1576: cached tokens 按 provider 方言兜底解析

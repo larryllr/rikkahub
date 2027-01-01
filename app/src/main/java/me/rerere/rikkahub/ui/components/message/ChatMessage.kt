@@ -18,14 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -50,14 +47,11 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
-import androidx.compose.ui.util.fastAll
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
 import kotlinx.coroutines.FlowPreview
@@ -71,12 +65,26 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
+import me.rerere.ai.ui.webSearchPresentation
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.kuan.KUAN_WEB_CARDS
+import me.rerere.rikkahub.data.kuan.KuanWebCard
+import me.rerere.rikkahub.data.kuan.finishKuanPresentation
+import me.rerere.rikkahub.data.kuan.inlineKuanWebImages
+import me.rerere.rikkahub.data.kuan.int
+import me.rerere.rikkahub.data.kuan.kuanFormSource
+import me.rerere.rikkahub.data.kuan.kuanRichBlocks
+import me.rerere.rikkahub.data.kuan.kuanRichImages
+import me.rerere.rikkahub.data.kuan.needsKuanPresentation
+import me.rerere.rikkahub.data.kuan.webCards
+import me.rerere.rikkahub.data.kuan.withKuanQuestionHistory
+import me.rerere.rikkahub.data.kuan.withoutKuanWritingDelimiters
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
@@ -85,9 +93,6 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.richtext.buildMarkdownPreviewHtml
-import me.rerere.rikkahub.ui.components.ui.ChainOfThought
-import me.rerere.rikkahub.ui.components.ui.Favicon
-import me.rerere.rikkahub.ui.components.ui.FaviconRow
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -96,10 +101,10 @@ import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
 import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.openUrl
-import me.rerere.rikkahub.utils.urlDecode
 import me.rerere.ui.charts.ChartCard
 import me.rerere.ui.charts.ChartSpec
 import me.rerere.ui.webview.WebViewContentCache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -110,6 +115,7 @@ fun ChatMessage(
     loading: Boolean = false,
     model: Model? = null,
     assistant: Assistant? = null,
+    firstMessage: Boolean = false,
     lastMessage: Boolean = false,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
@@ -123,11 +129,24 @@ fun ChatMessage(
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onFollowUp: ((String) -> Unit)? = null,
+    onImageFromMessage: (() -> Unit)? = null,
+    onQuote: ((String) -> Unit)? = null,
 ) {
-    val message = node.messages[node.selectIndex]
+    val stored = node.messages[node.selectIndex]
+    val context = LocalContext.current
+    var message by remember(stored, loading) {
+        mutableStateOf(if (loading || stored.role != MessageRole.ASSISTANT) stored else stored.copy(
+            parts = stored.parts.map { (it as? UIMessagePart.Text)?.withoutKuanWritingDelimiters() ?: it },
+        ))
+    }
+    if (!loading && remember(stored) { stored.needsKuanPresentation() }) {
+        LaunchedEffect(stored, context) { message = finishKuanPresentation(context, stored) }
+    }
     if (message.isContextCheckpoint) {
         ChatMessageContextCheckpoint(
             message = message,
+            hasEarlierMessages = !firstMessage,
             onEdit = onEdit,
             onDelete = onDelete,
             modifier = modifier,
@@ -155,14 +174,19 @@ fun ChatMessage(
     var showActionsSheet by remember { mutableStateOf(false) }
     var showSelectCopySheet by remember { mutableStateOf(false) }
     val navController = LocalNavController.current
-    val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
+    val visibleParts = remember(message.parts) {
+        message.parts.filterNot { it is UIMessagePart.ServerTool && it.toolName == KUAN_WEB_CARDS }
+    }
+    val webCards = remember(message.parts) { message.parts.filterIsInstance<UIMessagePart.ServerTool>().flatMap { it.webCards() } }
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (!message.parts.isEmptyUIMessage()) {
+        if (!message.parts.isEmptyUIMessage() || message.annotations.isNotEmpty() ||
+            message.parts.any { it is UIMessagePart.Text && (it.kuanFormSource() != null || it.kuanRichBlocks().isNotEmpty()) }
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth(),
@@ -184,21 +208,38 @@ fun ChatMessage(
                 )
             }
         }
+        val workspaceId = assistant?.workspaceId?.toString()
         CompositionLocalProvider(
             LocalTextStyle provides textStyle,
-            LocalWorkspaceId provides assistant?.workspaceId?.toString(),
+            LocalWorkspaceId provides workspaceId,
+            LocalUriHandler provides rememberWorkspaceUriHandler(workspaceId),
         ) {
-            MessagePartsBlock(
-                assistant = assistant,
-                role = message.role,
-                parts = message.parts,
-                annotations = message.annotations,
-                loading = loading,
-                model = model,
-                onToolApproval = onToolApproval,
-                onToolAnswer = onToolAnswer,
-                onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
-            )
+            val partsBlock = @Composable {
+                MessagePartsBlock(
+                    assistant = assistant,
+                    role = message.role,
+                    parts = visibleParts,
+                    annotations = message.annotations,
+                    webCards = webCards,
+                    loading = loading,
+                    model = model,
+                    onToolApproval = onToolApproval,
+                    onToolAnswer = onToolAnswer,
+                    onFollowUp = onFollowUp,
+                    onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
+                )
+            }
+            if (onQuote != null) QuotableContent(onQuote = onQuote, content = partsBlock) else partsBlock()
+
+            if (message.role == MessageRole.ASSISTANT && !loading) {
+                message.parts.fastForEachIndexed { index, part ->
+                    if (part is UIMessagePart.Text && part.kuanFormSource() != null) {
+                        key(message.id, index) {
+                            KuanFollowUps(part, onFollowUp)
+                        }
+                    }
+                }
+            }
 
             message.translation?.let { translation ->
                 CollapsibleTranslationText(
@@ -251,7 +292,8 @@ fun ChatMessage(
     }
     if (showActionsSheet) {
         ChatMessageActionsSheet(
-            message = message,
+            message = message.withKuanQuestionHistory(),
+            onImageFromMessage = onImageFromMessage,
             onEdit = onEdit,
             onDelete = onDelete,
             onShare = onShare,
@@ -285,7 +327,7 @@ fun ChatMessage(
 
     if (showSelectCopySheet) {
         ChatMessageCopySheet(
-            message = message,
+            message = message.withKuanQuestionHistory(),
             onDismissRequest = {
                 showSelectCopySheet = false
             }
@@ -294,20 +336,20 @@ fun ChatMessage(
 }
 
 // 思考链折叠时默认保留的尾部步骤数
-private const val COLLAPSED_VISIBLE_STEPS = 2
-
 @OptIn(FlowPreview::class)
 @Composable
-private fun MessagePartsBlock(
+internal fun MessagePartsBlock(
     assistant: Assistant?,
     role: MessageRole,
     model: Model?,
     parts: List<UIMessagePart>,
     annotations: List<UIMessageAnnotation>,
     loading: Boolean,
+    webCards: List<KuanWebCard> = emptyList(),
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
+    onFollowUp: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // 消息输出HapticFeedback
@@ -345,64 +387,51 @@ private fun MessagePartsBlock(
             }
     }
 
-    // Render parts in original order (group thinking/tool as chain-of-thought)
     val groupedParts = remember(parts) { parts.groupMessageParts() }
+    val activity = remember(groupedParts) { groupedParts.filterIsInstance<MessagePartBlock.ThinkingBlock>().flatMap { it.steps } }
+    val inline = remember(parts, webCards) {
+        val anchors = parts.filterIsInstance<UIMessagePart.Text>().flatMap { it.inlineKuanWebImages() }.toHashSet()
+        webCards.mapNotNull { card ->
+            val url = card.images.firstOrNull()?.url ?: return@mapNotNull null
+            if (url in anchors) url to card.images else null
+        }.toMap()
+    }
+    val unplaced = remember(parts, webCards, inline) {
+        val placed = inline.values.flatten().mapTo(HashSet()) { it.url }
+        parts.filterIsInstance<UIMessagePart.Text>().flatMap { it.kuanRichBlocks() }
+            .flatMap { it.kuanRichImages() }.forEach { placed += it.url }
+        webCards.flatMap { it.images }.filterNot { it.url in placed }.distinctBy { it.url }
+    }
+    val markdownImages = remember(inline) {
+        inline.mapKeys { (url, _) -> url.replace("(", "%28").replace(")", "%29") }
+    }
+    val allSources = remember(annotations, webCards, activity) {
+        annotations + webCards.mapNotNull { card -> card.link?.let { UIMessageAnnotation.UrlCitation(card.title, it) } } +
+            activity.filterIsInstance<ThinkingStep.ServerToolStep>().flatMap { step ->
+                step.tool.webSearchPresentation()?.sources.orEmpty().map { UIMessageAnnotation.UrlCitation(it.title, it.url) }
+            }
+    }
+    ChatReplyActivity(
+        steps = activity,
+        annotations = allSources,
+        extraImages = if (inline.isEmpty()) emptyList() else unplaced,
+        loading = loading,
+        model = model,
+        assistant = assistant,
+        onToolApproval = onToolApproval,
+        onToolAnswer = onToolAnswer,
+    )
+    if (!loading && inline.isEmpty() && unplaced.isNotEmpty()) {
+        KuanWebIllustration(unplaced, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+    }
+    val renderImage: @Composable (String, @Composable () -> Unit) -> Unit = { url, fallback ->
+        val images = markdownImages[url] ?: url.toHttpUrlOrNull()?.let { markdownImages[it.toString()] }
+        if (images == null) fallback() else KuanWebIllustration(images)
+    }
+    val lastContentIndex = (groupedParts.lastOrNull { it !is MessagePartBlock.ThinkingBlock } as? MessagePartBlock.ContentBlock)?.index
     groupedParts.fastForEach { block ->
         when (block) {
-            is MessagePartBlock.ThinkingBlock -> {
-                if (block.steps.isNotEmpty()) {
-                    val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
-                    // 等待审批的工具不能折叠起来，否则用户看不到审批按钮，这一轮会一直卡在等待审批
-                    val firstPendingIndex = block.steps.indexOfFirst { it is ThinkingStep.ToolStep && it.tool.isPending }
-                    val collapsedVisibleCount = if (firstPendingIndex == -1) {
-                        COLLAPSED_VISIBLE_STEPS
-                    } else {
-                        maxOf(COLLAPSED_VISIBLE_STEPS, block.steps.size - firstPendingIndex)
-                    }
-                    ChainOfThought(
-                        modifier = Modifier.animateContentSize(),
-                        steps = block.steps,
-                        collapsedVisibleCount = collapsedVisibleCount,
-                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
-                        cardColors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                        ),
-                    ) { step ->
-                        when (step) {
-                            is ThinkingStep.ReasoningStep -> {
-                                key(step.reasoning.createdAt) {
-                                    ChatMessageReasoningStep(
-                                        reasoning = step.reasoning,
-                                        model = model,
-                                        assistant = assistant,
-                                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
-                                    )
-                                }
-                            }
-
-                            is ThinkingStep.ToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
-                                    ChatMessageToolStep(
-                                        tool = step.tool,
-                                        loading = loading && !step.tool.isExecuted,
-                                        assistant = assistant,
-                                        onToolApproval = onToolApproval,
-                                        onToolAnswer = onToolAnswer,
-                                    )
-                                }
-                            }
-
-                            is ThinkingStep.ServerToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
-                                    ChatMessageServerToolStep(tool = step.tool)
-                                }
-                            }
-
-                            is ThinkingStep.NoticeStep -> ChatMessageNoticeStep(notice = step.notice)
-                        }
-                    }
-                }
-            }
+            is MessagePartBlock.ThinkingBlock -> Unit
 
             is MessagePartBlock.ChartBlock -> key(block.index) {
                 val spec = remember(block.tool.input) { ChartSpec.fromJson(block.tool.inputAsJson()) }
@@ -413,8 +442,8 @@ private fun MessagePartsBlock(
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
                         // 只有正在生成的最后一段文字可能停在没写完的语法上
-                        val streamingText = loading && block.index == parts.lastIndex
-                        val textContent = @Composable {
+                        val streamingText = loading && block.index == lastContentIndex
+                        val textContent = @Composable { text: String, lastSegment: Boolean ->
                             if (role == MessageRole.USER) {
                                 ChatMessageBubble(
                                     role = role,
@@ -426,7 +455,7 @@ private fun MessagePartsBlock(
                                         .animateContentSize(),
                                 ) {
                                     MarkdownBlock(
-                                        content = part.text.replaceRegexes(
+                                        content = text.replaceRegexes(
                                             assistant = assistant,
                                             scope = AssistantAffectScope.USER,
                                             visual = true,
@@ -436,7 +465,7 @@ private fun MessagePartsBlock(
                                 }
                             } else {
                                 if (settings.displaySetting.showAssistantBubble) {
-                                    val content = part.text.replaceRegexes(
+                                    val content = text.replaceRegexes(
                                         assistant = assistant,
                                         scope = AssistantAffectScope.ASSISTANT,
                                         visual = true,
@@ -456,11 +485,15 @@ private fun MessagePartsBlock(
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                                                    modifier = Modifier.animateContentSize(),
+                                                    modifier = Modifier
+                                                        .then(if (splitByParagraph) Modifier.quotableParagraph(paragraph) else Modifier)
+                                                        .animateContentSize(),
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
-                                                        streaming = streamingText && index == paragraphs.lastIndex,
+                                                        renderMathSteps = role == MessageRole.ASSISTANT,
+                                                        streaming = lastSegment && streamingText && index == paragraphs.lastIndex,
+                                                        renderImage = renderImage.takeIf { inline.isNotEmpty() },
                                                         onClickCitation = handleClickCitation,
                                                     )
                                                 }
@@ -469,15 +502,16 @@ private fun MessagePartsBlock(
                                     }
                                 } else {
                                     MarkdownBlock(
-                                        content = part.text.replaceRegexes(
+                                        content = text.replaceRegexes(
                                             assistant = assistant,
                                             scope = AssistantAffectScope.ASSISTANT,
                                             visual = true,
                                         ),
-                                        streaming = streamingText,
+                                        streaming = lastSegment && streamingText,
+                                        renderMathSteps = role == MessageRole.ASSISTANT,
+                                        renderImage = renderImage.takeIf { inline.isNotEmpty() },
                                         onClickCitation = handleClickCitation,
-                                        modifier = Modifier
-                                            .animateContentSize()
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
@@ -485,7 +519,22 @@ private fun MessagePartsBlock(
 
                         // Markdown 由 BetterText 渲染，要用它自己的选择容器；生成中也可以选择
                         SelectableContent {
-                            textContent()
+                            val cards = remember(part) { part.kuanRichBlocks() }
+                            if (cards.isEmpty()) textContent(part.text, true)
+                            else {
+                                var cursor = 0
+                                cards.forEachIndexed { index, card ->
+                                    key(index) {
+                                        val offset = card.int("offset") ?: cursor
+                                        val text = part.text.substring(cursor, offset).trim('\r', '\n')
+                                        if (text.isNotBlank()) textContent(text, false)
+                                        KuanRichReplyBlock(card, loading, onFollowUp)
+                                        cursor = offset
+                                    }
+                                }
+                                val tail = part.text.substring(cursor).trimStart('\r', '\n')
+                                if (tail.isNotBlank()) textContent(tail, true)
+                            }
                         }
                     }
 
@@ -566,11 +615,6 @@ private fun MessagePartsBlock(
             }
         }
     }
-
-    // Annotations (always rendered at the end)
-    if (annotations.isNotEmpty()) {
-        ChatMessageCitations(annotations = annotations)
-    }
 }
 
 private val BubbleCorner = 24.dp
@@ -625,65 +669,5 @@ private fun Modifier.clipDrawing(shape: Shape): Modifier = drawWithCache {
     val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
     onDrawWithContent {
         clipPath(path) { this@onDrawWithContent.drawContent() }
-    }
-}
-
-@Composable
-private fun ChatMessageCitations(annotations: List<UIMessageAnnotation>) {
-    var expand by remember { mutableStateOf(false) }
-    val urls = remember(annotations) {
-        annotations.map { annotation ->
-            when (annotation) {
-                is UIMessageAnnotation.UrlCitation -> annotation.url
-            }
-        }
-    }
-    Column(
-        modifier = Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        ChatMessageFileChip(
-            text = stringResource(R.string.citations_count, annotations.size),
-            onClick = { expand = !expand },
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            icon = { FaviconRow(urls = urls, size = 18.dp) },
-        )
-        if (expand) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) {
-                ProvideTextStyle(
-                    MaterialTheme.typography.labelMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        annotations.fastForEachIndexed { index, annotation ->
-                            when (annotation) {
-                                is UIMessageAnnotation.UrlCitation -> {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Favicon(annotation.url, modifier = Modifier.size(20.dp))
-                                        Text(
-                                            text = buildAnnotatedString {
-                                                append("${index + 1}. ")
-                                                withLink(LinkAnnotation.Url(annotation.url)) {
-                                                    append(annotation.title.urlDecode())
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

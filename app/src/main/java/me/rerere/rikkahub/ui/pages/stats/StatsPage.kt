@@ -62,6 +62,8 @@ import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.db.dao.SourceUsage
+import me.rerere.rikkahub.data.db.dao.UsageTotals
+import me.rerere.rikkahub.data.db.dao.measuredHitRate
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
@@ -151,7 +153,11 @@ fun StatsPage(vm: StatsVM = koinViewModel()) {
                             RankingCard(
                                 title = stringResource(R.string.stats_page_by_model),
                                 items = usage.models.map { model ->
-                                    (model.name ?: stringResource(R.string.stats_page_unknown_model)) to model.totalTokens
+                                    RankingEntry(
+                                        model.name ?: stringResource(R.string.stats_page_unknown_model),
+                                        model.totals.promptTokens + model.totals.completionTokens,
+                                        model.totals,
+                                    )
                                 },
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
@@ -159,7 +165,7 @@ fun StatsPage(vm: StatsVM = koinViewModel()) {
                         item {
                             RankingCard(
                                 title = stringResource(R.string.stats_page_by_source),
-                                items = usage.sources.map { source -> sourceLabel(source) to source.totalTokens },
+                                items = usage.sources.map { source -> RankingEntry(sourceLabel(source), source.totalTokens) },
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
                         }
@@ -448,17 +454,20 @@ private fun UsageTotalsGrid(usage: UsageStats, modifier: Modifier = Modifier) {
                 modifier = Modifier.weight(1f),
                 icon = HugeIcons.Zap,
                 label = stringResource(R.string.stats_page_cached_tokens),
-                value = formatTokens(totals.cachedTokens),
+                value = totals.cacheLabel(),
             )
             StatCard(
                 modifier = Modifier.weight(1f),
                 icon = HugeIcons.PercentCircle,
                 label = stringResource(R.string.stats_page_cache_hit_rate),
-                value = if (totals.promptTokens > 0) {
-                    "%.1f%%".format(totals.cachedTokens * 100.0 / totals.promptTokens)
-                } else {
-                    "-"
-                },
+                value = totals.rateLabel(),
+            )
+        }
+        if (totals.measuredInput < totals.promptTokens) {
+            Text(
+                stringResource(R.string.kuan_usage_coverage, formatTokens(totals.measuredInput)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -495,9 +504,7 @@ private fun UsageTrendCard(usage: UsageStats, modifier: Modifier = Modifier) {
             UsageReadout(
                 label = selected?.date?.format(dateFormatter)
                     ?: stringResource(R.string.stats_page_usage_period_total),
-                promptTokens = selected?.promptTokens ?: usage.totals.promptTokens,
-                cachedTokens = selected?.cachedTokens ?: usage.totals.cachedTokens,
-                completionTokens = selected?.completionTokens ?: usage.totals.completionTokens,
+                totals = selected?.totals ?: usage.totals,
             )
             UsageColumnChart(
                 points = usage.points,
@@ -510,7 +517,15 @@ private fun UsageTrendCard(usage: UsageStats, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun UsageReadout(label: String, promptTokens: Long, cachedTokens: Long, completionTokens: Long) {
+private fun UsageTotals.cacheLabel(): String =
+    if (measuredInput > 0 || cachedTokens > 0) formatTokens(cachedTokens) else stringResource(R.string.kuan_usage_unreported)
+
+@Composable
+private fun UsageTotals.rateLabel(): String =
+    measuredHitRate()?.let { "%.1f%%".format(it) } ?: stringResource(R.string.kuan_usage_unreported)
+
+@Composable
+private fun UsageReadout(label: String, totals: UsageTotals) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
@@ -518,17 +533,17 @@ private fun UsageReadout(label: String, promptTokens: Long, cachedTokens: Long, 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = formatTokens(promptTokens + completionTokens),
+            text = formatTokens(totals.promptTokens + totals.completionTokens),
             style = MaterialTheme.typography.headlineSmall,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(
-                R.string.chat_message_usage_input to promptTokens,
-                R.string.chat_message_usage_cached to cachedTokens,
-                R.string.chat_message_usage_output to completionTokens,
-            ).forEach { (label, tokens) ->
+                R.string.chat_message_usage_input to formatTokens(totals.promptTokens),
+                R.string.chat_message_usage_cached to totals.cacheLabel(),
+                R.string.chat_message_usage_output to formatTokens(totals.completionTokens),
+            ).forEach { (label, value) ->
                 Text(
-                    text = "${stringResource(label)} ${formatTokens(tokens)}",
+                    text = "${stringResource(label)} $value",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -632,20 +647,22 @@ private fun UsageColumnChart(
 }
 
 /** 单色横向条形排行，条长按第一名缩放，右侧标出用量和占比 */
+private data class RankingEntry(val label: String, val tokens: Long, val totals: UsageTotals? = null)
+
 @Composable
-private fun RankingCard(title: String, items: List<Pair<String, Long>>, modifier: Modifier = Modifier) {
+private fun RankingCard(title: String, items: List<RankingEntry>, modifier: Modifier = Modifier) {
     val otherLabel = stringResource(R.string.stats_page_other)
     val rows = remember(items, otherLabel) {
-        val sorted = items.filter { it.second > 0 }.sortedByDescending { it.second }
+        val sorted = items.filter { it.tokens > 0 }.sortedByDescending { it.tokens }
         if (sorted.size <= RANKING_LIMIT) {
             sorted
         } else {
-            sorted.take(RANKING_LIMIT - 1) + (otherLabel to sorted.drop(RANKING_LIMIT - 1).sumOf { it.second })
+            sorted.take(RANKING_LIMIT - 1) + RankingEntry(otherLabel, sorted.drop(RANKING_LIMIT - 1).sumOf { it.tokens })
         }
     }
     if (rows.isEmpty()) return
-    val total = rows.sumOf { it.second }
-    val max = rows.maxOf { it.second }
+    val total = rows.sumOf { it.tokens }
+    val max = rows.maxOf { it.tokens }
 
     Card(modifier = modifier.fillMaxWidth(), colors = CustomColors.cardColorsOnSurfaceContainer) {
         Column(
@@ -653,12 +670,13 @@ private fun RankingCard(title: String, items: List<Pair<String, Long>>, modifier
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(text = title, style = MaterialTheme.typography.titleMedium)
-            rows.forEach { (label, tokens) ->
+            rows.forEach { (label, tokens, totals) ->
                 RankingRow(
                     label = label,
                     tokens = tokens,
                     fraction = tokens.toFloat() / max,
                     share = tokens.toFloat() / total,
+                    totals = totals,
                 )
             }
         }
@@ -666,7 +684,7 @@ private fun RankingCard(title: String, items: List<Pair<String, Long>>, modifier
 }
 
 @Composable
-private fun RankingRow(label: String, tokens: Long, fraction: Float, share: Float) {
+private fun RankingRow(label: String, tokens: Long, fraction: Float, share: Float, totals: UsageTotals?) {
     val barColor = MaterialTheme.colorScheme.primary
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -710,6 +728,17 @@ private fun RankingRow(label: String, tokens: Long, fraction: Float, share: Floa
             }
             drawPath(path, barColor)
         }
+        if (totals != null) {
+            val rateLabel = stringResource(R.string.stats_page_cache_hit_rate)
+            val detail = if (totals.measuredInput > 0) {
+                " · ${formatTokens(totals.measuredCached)} / ${formatTokens(totals.measuredInput)}"
+            } else ""
+            Text(
+                text = "$rateLabel ${totals.rateLabel()}$detail",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -725,6 +754,7 @@ private fun sourceLabel(source: SourceUsage): String {
             UsageSource.TRANSLATION -> R.string.stats_page_source_translation
             UsageSource.MEMORY -> R.string.stats_page_source_memory
             UsageSource.OCR -> R.string.stats_page_source_ocr
+            UsageSource.TOOL_APPROVAL -> R.string.stats_page_source_tool_approval
         }
     )
 }

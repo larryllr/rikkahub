@@ -183,7 +183,7 @@ internal fun ChatListPreview(
         snapshotFlow { searchQuery.trim() }.drop(1).collect { listState.scrollToItem(0) }
     }
 
-    // 搜索框浮在列表上方固定不动；列表顶部留白放进 contentPadding，内容能滚到搜索框和透明标题栏下面并渐隐
+    // Keep the search bar and toolbar clear while the list scrolls.
     val searchBarTop = innerPadding.calculateTopPadding() + 8.dp
     val listTop = searchBarTop + PreviewSearchBarHeight + 12.dp
     Box(modifier = Modifier.fillMaxSize()) {
@@ -196,7 +196,7 @@ internal fun ChatListPreview(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .topFadingEdge(listTop)
+                .clipBelowHeader(searchBarTop + PreviewSearchBarHeight)
                 .hazeSource(state = hazeState),
         ) {
             if (loaded && filtered.isEmpty()) {
