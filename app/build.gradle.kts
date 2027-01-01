@@ -25,7 +25,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = 23
-        versionName = "2.1.0"
+        versionName = "2.0.20"
         val updateManifest = providers.gradleProperty("kuanUpdateManifest")
             .orElse("https://kuanapi.kuankuan.de5.net/downloads/mobile-native/latest.json").get()
         require(updateManifest.isEmpty() || updateManifest.matches(Regex("https://[a-zA-Z0-9./_-]+"))) {

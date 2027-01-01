@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)][string]$BuildTools
 )
@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $stageRoot = [IO.Path]::GetFullPath($Stage)
-$version = '2.0.19'
-$code = 22
+$version = '2.0.20'
+$code = 23
 $package = 'com.kuanapi.app.nativepreview'
 $origin = 'https://kuanapi.kuankuan.de5.net/downloads/mobile-native'
 $certificate = '184f05de36ac9a6e5807f26bef7f848f1b65f849058d461b234da42c4e7ecf59'
@@ -83,7 +83,7 @@ $hashes | Set-Content -Encoding ascii -LiteralPath (Join-Path $release 'SHA256SU
     version = $version
     versionCode = $code
     publishedAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-    changelog = 'Work 多轮对话复用同一会话标识。消息详情及统计页显示实测缓存命中率，区分零命中、未报告与网页估算。后台任务重连后按回复去重统计。'
+    changelog = '合并官方 RikkaHub 3.3.2–3.5.1 更新与修复；新增一键 Codex 编程条（自动切同组 Work 模型并绑定本地工作区）；系统性修复 Svelte {#if}/{:else}/{/if} 模板与孤立提交答案泄漏；Room 升级保留 2.0.19 缓存与去重统计数据。'
     source_url = "https://github.com/larryllr/rikkahub/tree/kuanapi-v$version"
     source_commit = $sourceCommit
     downloads = @($downloads)
