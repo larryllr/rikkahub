@@ -83,6 +83,81 @@ import org.koin.core.context.GlobalContext
 @RunWith(AndroidJUnit4::class)
 class KuanNativeContractTest {
     @Test
+    fun workPreservesTheWirePrefixAndReadsMeasuredCacheUsage() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            isolatedSession { isolated, slot, scope ->
+                val sent = CopyOnWriteArrayList<JsonObject>()
+                val api = fixtureApi(Fixture()) { request ->
+                    when {
+                        request.url.encodedPath == "/v1/models" &&
+                            request.header("Authorization") == "Bearer fixture-key-group-2" -> reply(
+                            request, 200,
+                            """{"data":[{"id":"fixture-work","input_modalities":["text"],"supported_reasoning_levels":["low"],
+                                "supports_parallel_tool_calls":true,"supports_search_tool":true}]}""",
+                        )
+                        request.url.encodedPath == "/v1/responses" -> {
+                            sent += request.jsonBody()
+                            val cached = if (sent.size == 1) 0 else 12000
+                            sse(
+                                request,
+                                """{"type":"response.output_text.delta","item_id":"work","content_index":0,"delta":"OK"}""",
+                                """{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":12500,"output_tokens":1,"input_tokens_details":{"cached_tokens":$cached}}}}""",
+                                "[DONE]",
+                            )
+                        }
+                        else -> null
+                    }
+                }
+                val session = KuanSession(isolated, scope, api)
+                val settings = SettingsStore(
+                    PreferenceDataStoreFactory.create(scope = scope) { File(slot, "cache.preferences_pb") }, scope,
+                )
+                val catalog = KuanCatalog(scope, session, api, settings)
+                session.state.first { !it.loading }
+                session.signIn("native-fixture@example.invalid", "fixture-password")
+                catalog.state.first { !it.busy && it.groupId == 1L }
+                catalog.refresh(2, force = true)
+                val work = settings.awaitLoaded().providers.filterIsInstance<ProviderSetting.OpenAI>()
+                    .single { it.kuanRoute()?.groupId == 2L }
+                val files = GlobalContext.get().get<FilesManager>()
+                val provider = KuanProvider(
+                    api, session, catalog, KuanAssets(isolated, session, api, files), KuanJobs(isolated, session, api),
+                )
+                val conversation = Uuid.random().toString()
+                val params = TextGenerationParams(
+                    model = work.models.single(), sessionId = conversation, providerReasoningEffort = "low",
+                    tools = listOf(me.rerere.rikkahub.data.ai.tools.local.buildTimeInfoTool()),
+                )
+                fun message(role: MessageRole, value: String) =
+                    UIMessage(role = role, parts = listOf(UIMessagePart.Text(value)))
+                val first = message(MessageRole.USER, buildString {
+                    appendLine("Synthetic mobile cache check $conversation. Do not call tools. Reply with only OK.")
+                    repeat(1300) { appendLine("Row $it: stable mobile context value.") }
+                    append("Reply with only OK.")
+                })
+                val next = listOf(first, message(MessageRole.ASSISTANT, "OK"), message(MessageRole.USER, "Again only OK."))
+                for ((i, messages) in listOf(listOf(first), next).withIndex()) {
+                    val chunks = mutableListOf<StreamChunk>()
+                    provider.streamText(work, messages, params).collect { chunks += it }
+                    val usage = chunks.filterIsInstance<StreamChunk.Usage>().single().usage
+                    assertTrue(usage.cacheReported && !usage.estimated)
+                    assertEquals(if (i == 0) 0 else 12000, usage.cachedTokens)
+                    assertEquals(conversation, sent[i].string("prompt_cache_key"))
+                    assertEquals(conversation, sent[i].obj("x_kuanapi_chat")?.string("conversation_id"))
+                    assertEquals("low", sent[i].obj("reasoning")?.string("effort"))
+                }
+                assertEquals(2, sent.size)
+                assertTrue(sent[0].array("tools").orEmpty().any { it.asObject().string("name") == "get_time_info" })
+                assertEquals(sent[0].minus("input"), sent[1].minus("input"))
+                assertTrue(sent[0].array("input")!!.single() == sent[1].array("input")!!.first())
+                if (InstrumentationRegistry.getArguments().getString("exportCacheProbe") == "true") {
+                    File(isolated.cacheDir, "cache-probe.json").writeText(JsonArray(sent).toString())
+                }
+            }
+        }
+    }
+
+    @Test
     fun sendingAfterTheServerMissesAnUploadAndTheReplyConnectionDropsContinuesTheConversation() = runBlocking {
         withTimeout(85_000) {
             isolatedSession { isolated, slot, scope ->

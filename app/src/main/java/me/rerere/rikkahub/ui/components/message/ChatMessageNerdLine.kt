@@ -142,6 +142,17 @@ private fun UsageDetails(stats: NerdStats, contextLength: Int?) {
             contextLength = contextLength,
             modifier = Modifier.padding(bottom = 8.dp),
         )
+        if (!stats.lastUsage.cacheReported || stats.lastUsage.estimated) {
+            UsageDetailRow(
+                stringResource(R.string.chat_message_usage_cached),
+                stringResource(if (stats.lastUsage.estimated) R.string.kuan_usage_estimate else R.string.kuan_usage_unreported),
+            )
+        } else if (stats.lastUsage.promptTokens > 0 && stats.lastUsage.cachedTokens in 0..stats.lastUsage.promptTokens) {
+            UsageDetailRow(
+                stringResource(R.string.stats_page_cache_hit_rate),
+                "%.1f%%".format(stats.lastUsage.cachedTokens * 100.0 / stats.lastUsage.promptTokens),
+            )
+        }
         if (stats.steps > 1) {
             UsageDetailRow(stringResource(R.string.chat_message_usage_step_count), stats.steps.toString())
             UsageDetailRow(stringResource(R.string.chat_message_usage_total_input), total.promptTokens.exact())

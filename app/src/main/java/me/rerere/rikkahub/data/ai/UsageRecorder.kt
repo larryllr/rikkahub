@@ -50,19 +50,32 @@ class UsageRecorder(
     fun <T : ProviderSetting> wrap(provider: Provider<T>, tag: UsageTag): Provider<T> =
         UsageRecordingProvider(provider, tag)
 
-    private fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
+    private fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) =
+        record(tag, providerSetting.id, params.model.id, params.model.modelId, params.backgroundTarget?.messageId, usage)
+
+    internal fun record(
+        tag: UsageTag,
+        providerId: Uuid,
+        modelId: Uuid,
+        modelName: String,
+        backgroundMessage: Uuid?,
+        usage: TokenUsage,
+    ) {
         if (usage.promptTokens <= 0 && usage.completionTokens <= 0) return
         val record = UsageRecordEntity(
             createdAt = System.currentTimeMillis(),
             source = tag.source.name,
-            providerId = providerSetting.id.toString(),
-            modelId = params.model.id.toString(),
-            modelName = params.model.modelId,
+            providerId = providerId.toString(),
+            modelId = modelId.toString(),
+            modelName = modelName,
+            backgroundKey = backgroundMessage?.let { "$providerId:$it" },
             assistantId = tag.assistantId?.toString(),
             conversationId = tag.conversationId?.toString(),
             promptTokens = usage.promptTokens,
             completionTokens = usage.completionTokens,
             cachedTokens = usage.cachedTokens,
+            cacheReported = usage.cacheReported && !usage.estimated &&
+                usage.promptTokens > 0 && usage.cachedTokens in 0..usage.promptTokens,
         )
         // Room 的 suspend 写入自己会切到后台线程
         scope.launch {
@@ -92,13 +105,19 @@ class UsageRecorder(
             return flow {
                 // 同一次请求里的 usage 是逐步更新的快照，按 merge 合并；中途取消或出错时已经产生的用量也要记下
                 var usage: TokenUsage? = null
+                var delivered = false
                 try {
                     upstream.collect { chunk ->
+                        if (chunk is StreamChunk.ResetAttempt) usage = null
                         if (chunk is StreamChunk.Usage) usage = usage.merge(chunk.usage)
                         emit(chunk)
                     }
+                    delivered = true
                 } finally {
-                    usage?.let { record(tag, providerSetting, params, it) }
+                    // A detached job is replayed from its start. Don't commit a partial snapshot.
+                    if (delivered || params.backgroundTarget?.messageId == null) {
+                        usage?.let { record(tag, providerSetting, params, it) }
+                    }
                 }
             }
         }

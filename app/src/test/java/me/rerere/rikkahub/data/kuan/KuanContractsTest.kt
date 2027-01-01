@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.kuan
 
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -29,6 +32,23 @@ class KuanContractsTest {
     private val owner = Uuid.random().toString()
     private val group = KuanGroup(12, "aggregate", "openai")
     private val wire = OpenAIWire(OkHttpClient())
+
+    @Test
+    fun workAndWebDoNotConflateReportedMissesWithEstimates() = runTest {
+        val decoder = KuanStreamDecoder(wire, true)
+        val events = decoder.accept(
+            """{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":29977,"input_tokens_details":{"cached_tokens":29690}}}}"""
+        )
+        val snapshot = events.filterIsInstance<StreamChunk.Usage>().single()
+        val work = (flowOf(snapshot).metered(KuanLane.WORK).single() as StreamChunk.Usage).usage
+        assertEquals(29690, work.cachedTokens)
+        assertTrue(work.cacheReported)
+        val web = (flowOf(snapshot).metered(KuanLane.WEB).single() as StreamChunk.Usage).usage
+        assertTrue(web.estimated)
+        assertFalse(web.cacheReported)
+        assertEquals(0, web.cachedTokens)
+        assertEquals(29977, web.promptTokens)
+    }
 
     @Test
     fun catalogUsesAuthorizationMetadataAndNewIdsWithoutNameLists() {

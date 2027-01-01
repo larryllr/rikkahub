@@ -8,6 +8,8 @@ data class TokenUsage(
     val completionTokens: Int = 0,
     val cachedTokens: Int = 0,
     val totalTokens: Int = 0,
+    val cacheReported: Boolean = cachedTokens > 0,
+    val estimated: Boolean = false,
 )
 
 /**
@@ -26,7 +28,8 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         this?.completionTokens ?: 0
     }
     val totalTokens = promptTokens + completionTokens
-    val cachedTokens = if (other.cachedTokens > 0) {
+    val estimated = other.estimated || this?.estimated == true
+    val cachedTokens = if (other.cacheReported || other.cachedTokens > 0) {
         other.cachedTokens
     } else {
         this?.cachedTokens ?: 0
@@ -35,7 +38,9 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         promptTokens = promptTokens,
         completionTokens = completionTokens,
         totalTokens = totalTokens,
-        cachedTokens = cachedTokens
+        cachedTokens = if (estimated) 0 else cachedTokens,
+        cacheReported = !estimated && (other.cacheReported || this?.cacheReported == true),
+        estimated = estimated,
     )
 }
 
@@ -50,5 +55,7 @@ fun TokenUsage?.sum(other: TokenUsage?): TokenUsage? {
         completionTokens = completionTokens + other.completionTokens,
         cachedTokens = cachedTokens + other.cachedTokens,
         totalTokens = totalTokens + other.totalTokens,
+        cacheReported = cacheReported && other.cacheReported,
+        estimated = estimated || other.estimated,
     )
 }

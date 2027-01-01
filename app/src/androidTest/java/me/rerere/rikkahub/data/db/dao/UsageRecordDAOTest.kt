@@ -47,19 +47,59 @@ class UsageRecordDAOTest {
         assertEquals(mapOf("2026-08-12" to 2, "2026-08-13" to 1), counts.associate { it.day to it.count })
     }
 
-    private suspend fun insert(localDateTime: String, source: String) {
+    @Test
+    fun denominatorExcludesUnknownAndLegacyButCountsExplicitMisses() = runBlocking {
+        val date = "2026-08-13T08:00:00"
+        insert(date, "CHAT", 4, null)
+        insert(date, "CHAT", 0, false)
+        assertEquals(null, dao.getTotals().measuredHitRate())
+        insert(date, "CHAT", 8, true)
+        insert(date, "CHAT", 0, true)
+        val totals = dao.getTotals()
+        assertEquals(40L, totals.promptTokens)
+        assertEquals(12L, totals.cachedTokens)
+        assertEquals(20L, totals.measuredInput)
+        assertEquals(8L, totals.measuredCached)
+        assertEquals(40.0, totals.measuredHitRate()!!, 0.00001)
+        assertEquals(totals, dao.getTotalsByBucket("%Y-%m-%d", 0).single().totals)
+        assertEquals(totals, dao.getTotalsByModel(0).single().totals)
+    }
+
+    @Test
+    fun backgroundReplayOnlyCountsOnceAndModelsKeepIndependentDenominators() = runBlocking {
+        val date = "2026-08-13T08:00:00"
+        repeat(2) { insert(date, "CHAT", 8, true, "work", "same-reply") }
+        repeat(2) { insert(date, "CHAT", 0, true, "work") }
+        insert(date, "CHAT", 0, false, "instant", "another-reply")
+        val stats = dao.getTotalsByModel(0).associate { it.modelId to it.totals }
+        assertEquals(40L, dao.getTotals().promptTokens)
+        assertEquals(30L, stats.getValue("work").measuredInput)
+        assertEquals(8L, stats.getValue("work").measuredCached)
+        assertEquals(null, stats.getValue("instant").measuredHitRate())
+    }
+
+    private suspend fun insert(
+        localDateTime: String,
+        source: String,
+        cached: Int = 0,
+        reported: Boolean? = null,
+        model: String? = null,
+        background: String? = null,
+    ) {
         dao.insert(
             UsageRecordEntity(
                 createdAt = epochMillis(localDateTime),
                 source = source,
                 providerId = null,
-                modelId = null,
+                modelId = model,
+                backgroundKey = background,
                 modelName = null,
                 assistantId = null,
                 conversationId = null,
                 promptTokens = 10,
                 completionTokens = 1,
-                cachedTokens = 0,
+                cachedTokens = cached,
+                cacheReported = reported,
             )
         )
     }

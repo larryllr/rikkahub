@@ -166,6 +166,7 @@ internal class GoogleStreamDecoder(
             completionTokens = candidateTokens + thoughtTokens,
             totalTokens = totalTokens,
             cachedTokens = cachedTokens,
+            cacheReported = usage["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull != null,
         )
     }
 

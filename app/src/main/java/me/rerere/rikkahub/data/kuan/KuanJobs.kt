@@ -102,7 +102,13 @@ internal data class KuanJobRecord(
     val wireModel: String,
     val protocol: String,
     val cursor: Long? = null,
-)
+) {
+    val route: KuanRoute
+        get() {
+            val web = KuanRoute(scope, group, KuanLane.WEB)
+            return if (web.modelId(wireModel) == model) web else KuanRoute(scope, group, KuanLane.WORK)
+        }
+}
 
 /** Tracks a job independently of the network connection; never stores prompts, events, or keys here. */
 internal class KuanJobs(context: Context, private val session: KuanSession, private val api: KuanApi) {
@@ -220,7 +226,8 @@ internal class KuanJobs(context: Context, private val session: KuanSession, priv
         }
     }
 
-    fun events(record: KuanJobRecord): Flow<StreamChunk> = events(record, null, accepted = true)
+    fun events(record: KuanJobRecord): Flow<StreamChunk> =
+        events(record, null, accepted = true).metered(record.route.lane)
 
     private fun events(
         record: KuanJobRecord,

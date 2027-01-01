@@ -93,6 +93,9 @@ internal class KuanProvider(
         body["x_kuanapi_chat"] = buildJsonObject {
             put("version", 1)
             put("web_only", route.lane == KuanLane.WEB)
+            if (route.lane == KuanLane.WORK) {
+                updated.sessionId?.takeIf { it.isNotBlank() }?.let { put("conversation_id", it) }
+            }
             if (route.lane == KuanLane.WEB) put("allow_web_downgrade", true)
             if (image != null) {
                 put("image_model", image.model)
@@ -102,13 +105,14 @@ internal class KuanProvider(
         val url = if (resolved.useResponseApi) "/v1/responses" else "/v1/chat/completions"
         if (updated.backgroundTarget?.messageId != null) {
             val protocol = if (resolved.useResponseApi) "responses" else "chat_completions"
-            emitAll(jobs.start(route, resolved.apiKey, protocol, updated, JsonObject(body)))
+            emitAll(jobs.start(route, resolved.apiKey, protocol, updated, JsonObject(body)).metered(route.lane))
         } else {
             val payload = JsonObject(body).toString().toRequestBody(KuanApi.JSON_TYPE)
             catalog.withGroupKey(route.scope, route.groupId, resolved.apiKey) { key ->
                 if (!session.isCurrent(route.scope, epoch)) throw KuanProtocolError("Sign-in changed before starting this reply")
                 val request = api.request(url, "POST", key, payload, headers = mapOf("Accept" to "text/event-stream"))
-                emitAll(directEvents(request, KuanStreamDecoder(wire, resolved.useResponseApi), route.scope, epoch))
+                emitAll(directEvents(request, KuanStreamDecoder(wire, resolved.useResponseApi), route.scope, epoch)
+                    .metered(route.lane))
             }
         }
     }.flowOn(Dispatchers.IO)
@@ -263,6 +267,18 @@ internal class KuanStreamDecoder(wire: OpenAIWire, private val responses: Boolea
         val chunks = parser.accept(SseEvent(id = id, event = type, data = wireData)).chunks
         val images = if (responseTerminal) generatedImages.terminal(row.obj("response")) else emptyList()
         return images + nativeReply.bindText(messageId, chunks) + updates
+    }
+}
+
+internal fun Flow<StreamChunk>.metered(lane: KuanLane): Flow<StreamChunk> {
+    if (lane != KuanLane.WEB) return this
+    // Older webpage servers did not tag estimated usage. This lane has no cache telemetry.
+    return flow {
+        this@metered.collect { chunk ->
+            if (chunk is StreamChunk.Usage) {
+                emit(StreamChunk.Usage(chunk.usage.copy(cachedTokens = 0, cacheReported = false, estimated = true)))
+            } else emit(chunk)
+        }
     }
 }
 

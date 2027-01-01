@@ -427,8 +427,9 @@ class ChatService internal constructor(
     private suspend fun recoverKuanJob(session: ConversationSession, reportEnded: Boolean = false): Boolean {
         val record = kuanJobs.pending(session.id) ?: return false
         val current = session.state.value
-        if (record.cursor != null && current.getMessageNodeByMessageId(record.message)
-                ?.messages?.any { it.id == record.message && it.finishedAt != null } == true) {
+        val saved = current.getMessageNodeByMessageId(record.message)?.messages?.firstOrNull { it.id == record.message }
+        if (record.cursor != null && saved?.finishedAt != null) {
+            requestFactory.recordRecoveredUsage(record, current.assistantId, saved.usage)
             session.flush()
             kuanJobs.acknowledge(record.conversation, record.message)
             clearKuanRecoveryError(session.id)
@@ -470,6 +471,7 @@ class ChatService internal constructor(
                 if (!latest.canAttach(record)) throw KuanJobRecoveryNeeded()
                 latest.upsertMessage(record.node, finished)
             }
+            requestFactory.recordRecoveredUsage(record, current.assistantId, finished.usage)
         } catch (error: KuanJobEnded) {
             clearKuanRecoveryError(session.id)
             if (reportEnded) throw error

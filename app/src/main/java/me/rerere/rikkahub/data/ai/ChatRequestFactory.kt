@@ -14,6 +14,7 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.BackgroundTarget
@@ -44,6 +45,7 @@ import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.kuan.KuanJobRecord
 import me.rerere.rikkahub.data.kuan.KuanLane
 import me.rerere.rikkahub.data.kuan.finishKuanPresentation
 import me.rerere.rikkahub.data.kuan.KuanPresentationPreview
@@ -91,6 +93,14 @@ class ChatRequestFactory(
     templateTransformer: TemplateTransformer,
     workspaceRepository: WorkspaceRepository,
 ) {
+    internal fun recordRecoveredUsage(job: KuanJobRecord, assistant: Uuid, usage: TokenUsage?) {
+        if (usage == null) return
+        usageRecorder.record(
+            UsageTag(UsageSource.CHAT, assistant, job.conversation),
+            job.route.providerId, job.model, job.wireModel, job.message, usage,
+        )
+    }
+
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
         PromptInjectionTransformer,

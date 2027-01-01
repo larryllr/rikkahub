@@ -13,12 +13,12 @@ import tempfile
 from urllib.request import Request, urlopen
 
 
-VERSION = '2.0.18'
-VERSION_CODE = 21
-PREVIOUS_VERSION = '2.0.17'
-PREVIOUS_CODE = 20
-PREVIOUS_MANIFEST_SHA = '92ae9afc76692b1fbdd8f97eeeb7845fc8a86e840b53969d7500ab89a418216a'
-PREVIOUS_PAGE_SHA = '6df7cd342f84d3c15a70cb8a183d0613a9b6b6ebfe428b34149b06c362ff959e'
+VERSION = '2.0.19'
+VERSION_CODE = 22
+PREVIOUS_VERSION = '2.0.18'
+PREVIOUS_CODE = 21
+PREVIOUS_MANIFEST_SHA = 'b6eadfd1855eee6b2769b099d80e180b996903648eee1ddc041e6c167d388e51'
+PREVIOUS_PAGE_SHA = '5556c42d6c95dfbeba5025f8b335b63940e7f6707542ebee7d9af9e6cbd69a92'
 PACKAGE = 'com.kuanapi.app.nativepreview'
 ORIGIN = 'https://kuanapi.kuankuan.de5.net'
 PUBLIC = Path('/opt/kuanapi-ha/sub2api/data/public/downloads')

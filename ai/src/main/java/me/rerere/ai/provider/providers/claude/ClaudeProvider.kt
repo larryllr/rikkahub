@@ -934,6 +934,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             completionTokens = completionTokens,
             totalTokens = promptTokens + completionTokens,
             cachedTokens = cachedInputTokens,
+            cacheReported = usageJson["cache_read_input_tokens"]?.jsonPrimitive?.intOrNull != null,
         )
     }
 }

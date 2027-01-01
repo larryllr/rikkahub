@@ -44,17 +44,15 @@ enum class UsageRange(val days: Int?) {
 data class UsagePoint(
     // 按天时是当天，按月时是当月 1 号
     val date: LocalDate,
-    val promptTokens: Long,
-    val completionTokens: Long,
-    val cachedTokens: Long,
+    val totals: UsageTotals,
 ) {
-    val totalTokens get() = promptTokens + completionTokens
+    val totalTokens get() = totals.promptTokens + totals.completionTokens
 }
 
 data class ModelUsageItem(
     // 模型已被删除且没有名称快照时为空
     val name: String?,
-    val totalTokens: Long,
+    val totals: UsageTotals,
 )
 
 data class UsageStats(
@@ -147,7 +145,7 @@ class StatsVM(
                     ?.let { settings.findModelById(it) }
                 ModelUsageItem(
                     name = model?.displayName?.ifBlank { null } ?: model?.modelId ?: usage.modelName,
-                    totalTokens = usage.promptTokens + usage.completionTokens,
+                    totals = usage.totals,
                 )
             }
             _usage.value = UsageStats(
@@ -185,8 +183,6 @@ class StatsVM(
 
     private fun UsageBucket?.toPoint(date: LocalDate) = UsagePoint(
         date = date,
-        promptTokens = this?.promptTokens ?: 0,
-        completionTokens = this?.completionTokens ?: 0,
-        cachedTokens = this?.cachedTokens ?: 0,
+        totals = this?.totals ?: UsageTotals(),
     )
 }
