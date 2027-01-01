@@ -1,0 +1,98 @@
+name: Kuan Android CI
+
+on:
+  push:
+    branches:
+      - kuanapi-2.1.0-dev
+      - kuanapi-android
+    paths:
+      - "app/**"
+      - "ai/**"
+      - "workspace/**"
+      - "terminal/**"
+      - "search/**"
+      - "tools/kuan-presentation/**"
+      - "tools/kuan-studio/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - ".github/workflows/kuan-android-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web-ui/pnpm-lock.yaml
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools build-tools;37.0.0 platforms;android-37.2 platforms;android-37.0 cmake;3.22.1"
+
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: pnpm install --frozen-lockfile
+
+      - name: Test and build kuan-presentation
+        run: |
+          npm --prefix tools/kuan-presentation ci --no-audit --no-fund
+          npm --prefix tools/kuan-presentation test
+          npm --prefix tools/kuan-presentation run build
+
+      - name: Test and build kuan-studio
+        run: |
+          npm --prefix tools/kuan-studio ci --no-audit --no-fund
+          npm --prefix tools/kuan-studio test
+          npm --prefix tools/kuan-studio run build
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew --console=plain --no-daemon :app:testGithubDebugUnitTest :workspace:testDebugUnitTest :terminal:testDebugUnitTest
+
+      - name: Assemble Debug & Release APKs
+        run: |
+          ./gradlew --console=plain --no-daemon :app:assembleGithubDebug :app:assembleGithubRelease
+
+      - name: Checksum built APKs
+        run: |
+          mkdir -p dist-apks
+          find app/build/outputs/apk/github -name '*.apk' -exec cp {} dist-apks/ \;
+          (cd dist-apks && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload APKs and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: kuan-android-2.1.0-apks
+          path: dist-apks/*
+          retention-days: 14

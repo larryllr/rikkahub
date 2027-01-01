@@ -11,10 +11,13 @@ import me.rerere.rikkahub.ui.pages.extensions.QuickMessagesVM
 import me.rerere.rikkahub.ui.pages.extensions.skills.SkillDetailVM
 import me.rerere.rikkahub.ui.pages.extensions.skills.SkillsVM
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceDetailVM
+import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceSandboxEditorVM
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceSshEditorVM
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceVM
 import me.rerere.rikkahub.ui.pages.favorite.FavoriteVM
 import me.rerere.rikkahub.ui.pages.history.HistoryVM
+import me.rerere.rikkahub.ui.pages.home.HomeVM
+import me.rerere.rikkahub.ui.pages.home.ProfileVM
 import me.rerere.rikkahub.ui.pages.memory.MemoryFileVM
 import me.rerere.rikkahub.ui.pages.quickstart.QuickStartVM
 import me.rerere.rikkahub.ui.pages.search.SearchVM
@@ -29,7 +32,8 @@ import org.koin.dsl.module
 val viewModelModule = module {
     viewModel<ChatVM> { params ->
         ChatVM(
-            id = params.get(),
+            id = params[0],
+            assistantId = params[1],
             context = get(),
             settingsStore = get(),
             chatService = get(),
@@ -37,9 +41,13 @@ val viewModelModule = module {
             filesManager = get(),
             favoriteRepository = get(),
             backgroundShellManager = get(),
+            draftStore = get(),
+            appScope = get(),
         )
     }
     viewModelOf(::ChatDrawerVM)
+    viewModelOf(::HomeVM)
+    viewModelOf(::ProfileVM)
     viewModelOf(::SettingVM)
     viewModelOf(::DebugVM)
     viewModelOf(::HistoryVM)
@@ -86,6 +94,12 @@ val viewModelModule = module {
     }
     viewModel<WorkspaceSshEditorVM> {
         WorkspaceSshEditorVM(
+            id = it.getOrNull(),
+            repository = get(),
+        )
+    }
+    viewModel<WorkspaceSandboxEditorVM> {
+        WorkspaceSandboxEditorVM(
             id = it.getOrNull(),
             repository = get(),
         )

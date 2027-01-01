@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,7 @@ import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.kuan.KUAN_WEB_CARDS
 import me.rerere.rikkahub.data.kuan.KuanWebCard
@@ -113,6 +115,7 @@ fun ChatMessage(
     loading: Boolean = false,
     model: Model? = null,
     assistant: Assistant? = null,
+    firstMessage: Boolean = false,
     lastMessage: Boolean = false,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
@@ -128,6 +131,7 @@ fun ChatMessage(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onFollowUp: ((String) -> Unit)? = null,
     onImageFromMessage: (() -> Unit)? = null,
+    onQuote: ((String) -> Unit)? = null,
 ) {
     val stored = node.messages[node.selectIndex]
     val context = LocalContext.current
@@ -142,6 +146,7 @@ fun ChatMessage(
     if (message.isContextCheckpoint) {
         ChatMessageContextCheckpoint(
             message = message,
+            hasEarlierMessages = !firstMessage,
             onEdit = onEdit,
             onDelete = onDelete,
             modifier = modifier,
@@ -203,23 +208,28 @@ fun ChatMessage(
                 )
             }
         }
+        val workspaceId = assistant?.workspaceId?.toString()
         CompositionLocalProvider(
             LocalTextStyle provides textStyle,
-            LocalWorkspaceId provides assistant?.workspaceId?.toString(),
+            LocalWorkspaceId provides workspaceId,
+            LocalUriHandler provides rememberWorkspaceUriHandler(workspaceId),
         ) {
-            MessagePartsBlock(
-                assistant = assistant,
-                role = message.role,
-                parts = visibleParts,
-                annotations = message.annotations,
-                webCards = webCards,
-                loading = loading,
-                model = model,
-                onToolApproval = onToolApproval,
-                onToolAnswer = onToolAnswer,
-                onFollowUp = onFollowUp,
-                onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
-            )
+            val partsBlock = @Composable {
+                MessagePartsBlock(
+                    assistant = assistant,
+                    role = message.role,
+                    parts = visibleParts,
+                    annotations = message.annotations,
+                    webCards = webCards,
+                    loading = loading,
+                    model = model,
+                    onToolApproval = onToolApproval,
+                    onToolAnswer = onToolAnswer,
+                    onFollowUp = onFollowUp,
+                    onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
+                )
+            }
+            if (onQuote != null) QuotableContent(onQuote = onQuote, content = partsBlock) else partsBlock()
 
             if (message.role == MessageRole.ASSISTANT && !loading) {
                 message.parts.fastForEachIndexed { index, part ->
@@ -421,7 +431,67 @@ internal fun MessagePartsBlock(
     val lastContentIndex = (groupedParts.lastOrNull { it !is MessagePartBlock.ThinkingBlock } as? MessagePartBlock.ContentBlock)?.index
     groupedParts.fastForEach { block ->
         when (block) {
-            is MessagePartBlock.ThinkingBlock -> Unit
+            is MessagePartBlock.ThinkingBlock -> {
+                if (block.steps.isNotEmpty()) {
+                    val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
+                    val firstPendingIndex = block.steps.indexOfFirst { it is ThinkingStep.ToolStep && it.tool.isPending }
+                    val pendingStepCount = if (firstPendingIndex == -1) 0 else block.steps.size - firstPendingIndex
+                    val chainOfThoughtStyle = settings.displaySetting.chainOfThoughtStyle
+                    val isSingleStep = block.steps.size == 1
+                    val collapsedVisibleCount = when (chainOfThoughtStyle) {
+                        ChainOfThoughtStyle.CARD -> maxOf(COLLAPSED_VISIBLE_STEPS, pendingStepCount)
+                        ChainOfThoughtStyle.TEXT -> if (isSingleStep) 1 else pendingStepCount
+                    }
+                    ChainOfThought(
+                        modifier = Modifier.animateContentSize(),
+                        steps = block.steps,
+                        collapsedVisibleCount = collapsedVisibleCount,
+                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
+                        style = chainOfThoughtStyle,
+                        collapsedSummary = if (isSingleStep) {
+                            null
+                        } else {
+                            { ThinkingStepsSummary(steps = block.steps, loading = loading, assistant = assistant) }
+                        },
+                        cardColors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
+                        ),
+                    ) { step ->
+                        when (step) {
+                            is ThinkingStep.ReasoningStep -> {
+                                key(step.reasoning.createdAt) {
+                                    ChatMessageReasoningStep(
+                                        reasoning = step.reasoning,
+                                        model = model,
+                                        assistant = assistant,
+                                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
+                                    )
+                                }
+                            }
+
+                            is ThinkingStep.ToolStep -> {
+                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                    ChatMessageToolStep(
+                                        tool = step.tool,
+                                        loading = loading && !step.tool.isExecuted,
+                                        assistant = assistant,
+                                        onToolApproval = onToolApproval,
+                                        onToolAnswer = onToolAnswer,
+                                    )
+                                }
+                            }
+
+                            is ThinkingStep.ServerToolStep -> {
+                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                    ChatMessageServerToolStep(tool = step.tool)
+                                }
+                            }
+
+                            is ThinkingStep.NoticeStep -> ChatMessageNoticeStep(notice = step.notice)
+                        }
+                    }
+                }
+            }
 
             is MessagePartBlock.ChartBlock -> key(block.index) {
                 val spec = remember(block.tool.input) { ChartSpec.fromJson(block.tool.inputAsJson()) }
@@ -475,7 +545,9 @@ internal fun MessagePartsBlock(
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                                                    modifier = Modifier.animateContentSize(),
+                                                    modifier = Modifier
+                                                        .then(if (splitByParagraph) Modifier.quotableParagraph(paragraph) else Modifier)
+                                                        .animateContentSize(),
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,

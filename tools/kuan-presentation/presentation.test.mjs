@@ -369,3 +369,43 @@ test('complete typed packets and structured source rows use their actual payload
   assert.match(result.text, /- \[Verified source\]\(<https:\/\/example\.com\/source>\)/u);
   assert.match(result.text, /Host note: :::: not a source\./u);
 });
+
+test('eliminates leaked Svelte {#if} quiz syntax from the user screenshot cleanly', () => {
+  const raw = [
+    '五、来做一道小练习',
+    '把下面这句话改成 Should 倒装：',
+    'If you should have any suggestions, please let me know.',
+    '',
+    '请选择正确答案：',
+    '',
+    '提交答案',
+    '{#if checked}',
+    '{#if answer==="A"}',
+    '回答正确！',
+    '因为倒装时只需要把 should 提到主语 you 前面，have 仍然用动词原形。',
+    '{:else}',
+    '再想一想',
+    '记住公式：Should + 主语 + 动词原形。',
+    '{/if}',
+    '{/if}',
+    '',
+    '记忆口诀：If省略，Should提前，主语后面跟动词原形。',
+  ].join('\n');
+  const res = project(raw);
+  assert.doesNotMatch(res.text, /\{#if|\{:else|\{\/if|answer===/u);
+  assert.doesNotMatch(res.text, /提交答案/u);
+  assert.match(res.text, /参考答案：A/u);
+  assert.match(res.text, /回答正确！/u);
+  assert.match(res.text, /记忆口诀：If省略，Should提前，主语后面跟动词原形。/u);
+  assert.doesNotMatch(project('```svelte\n{#if ok}hi{/if}\n```').text.replace(/```svelte[\s\S]*?```/, ''), /\{#if/u);
+  assert.match(project('```svelte\n{#if ok}hi{/if}\n```').text, /\{#if ok\}hi\{\/if\}/u);
+});
+
+test('streams incomplete {#if} and strips unknown {@const}/{#each} without eating prose', () => {
+  const live = project('前面内容\n\n{#if checked}\n回答', {}, true);
+  assert.equal(live.text, '前面内容');
+  const done = project('{@const x = 1}\n{#each items as item}条目{/each}\n结束');
+  assert.doesNotMatch(done.text, /@const|#each|\/each/u);
+  assert.match(done.text, /条目/u);
+  assert.match(done.text, /结束/u);
+});

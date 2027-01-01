@@ -249,11 +249,16 @@ private val fallbackTag = Regex(
     RegexOption.IGNORE_CASE,
 )
 
+private val fallbackSvelte = Regex(
+    """^[ \t]*(?:提交答案|确认答案|查看结果|提交)[ \t]*\r?\n+(?=[ \t]*\{#if\b)|\{[#:@/][a-zA-Z][^}\r\n]{0,256}\}""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+)
+
 private fun fallbackKuanProse(source: String): String = buildString {
     var cursor = 0
     fun appendProse(prose: String) {
         val normalized = fallbackEscapes.replace(prose) { it.groupValues.drop(1).first(String::isNotEmpty).toInt(16).toChar().toString() }
-        append(fallbackTag.replace(fallbackPacket.replace(normalized, ""), ""))
+        append(fallbackSvelte.replace(fallbackTag.replace(fallbackPacket.replace(normalized, ""), ""), ""))
     }
     for (code in kuanPresentationCode.findAll(source)) {
         appendProse(source.substring(cursor, code.range.first))

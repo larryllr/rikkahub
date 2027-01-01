@@ -126,8 +126,8 @@ fun ErrorCard(
     var confirmStop by remember(error.id) { mutableStateOf(false) }
 
     // 5 秒后自动消失
-    LaunchedEffect(error.id) {
-        if (pendingConversation == null) {
+    if (error.autoDismiss && pendingConversation == null) {
+        LaunchedEffect(error.id) {
             delay(5000)
             onDismiss()
         }
@@ -214,7 +214,7 @@ fun ErrorCard(
             ) {
                 Icon(
                     imageVector = HugeIcons.Copy01,
-                    contentDescription = "Copy error message",
+                    contentDescription = stringResource(R.string.error_card_copy_message),
                     tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.size(18.dp),
                 )

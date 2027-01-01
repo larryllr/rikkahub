@@ -7,7 +7,7 @@ internal val kuanPresentationTag = Regex(
 )
 
 internal val kuanPresentationControl = Regex(
-    """\{@body\b|GenUI\s*\.\s*issueNewTurn|__dil\.jsx[s]?\s*\(|[\uE000-\uE0FF\uE102-\uF8FF]|\\u(?:\{0{0,2}e(?:00[01]|20[0-9a-f])\}|e(?:00[01]|20[0-9a-f]))|\[citefilecite\b""",
+    """\{@(?:body|const|html|debug|render)\b|\{#(?:if|each|await|key)\b|\{:(?:else|then|catch)\b|\{\/(?:if|each|await|key)\s*\}|GenUI\s*\.\s*issueNewTurn|__dil\.jsx[s]?\s*\(|[\uE000-\uE0FF\uE102-\uF8FF]|\\u(?:\{0{0,2}e(?:00[01]|20[0-9a-f])\}|e(?:00[01]|20[0-9a-f]))|\[citefilecite\b""",
     RegexOption.IGNORE_CASE,
 )
 

@@ -4,6 +4,7 @@ import {
   normalizeKuanRichHistoryText,
   projectKuanNativeImages,
   splitKuanRichCitationSection,
+  stripSvelteTemplates,
 } from './web-presentation.mjs';
 import { rewriteWebInline } from './inline-protocol.mjs';
 import { nativeProtocol } from './native-protocol.mjs';
@@ -16,7 +17,8 @@ export function projectForms(source, selections = {}) {
 
 export function project(source, selections = {}, streaming = false, plain = false, images = [], presentation = null) {
   const protocol = nativeProtocol(presentation, streaming, images);
-  const input = plain && !presentation ? source : mapKuanRichProse(source, protocol.rewrite);
+  const svelteClean = mapKuanRichProse(source, prose => stripSvelteTemplates(prose, streaming));
+  const input = plain && !presentation ? svelteClean : mapKuanRichProse(svelteClean, protocol.rewrite);
   const fullLayout = !plain && source.length <= 256 * 1024;
   const groups = streaming || !fullLayout ? [] : projectForms(source, selections);
   const { text: visible, placed } = plain
@@ -25,7 +27,7 @@ export function project(source, selections = {}, streaming = false, plain = fals
   const inlineImages = body => [...placed].filter(([, image]) => body.includes(image)).map(([url]) => url);
   const section = streaming ? { body: visible, links: [] } : splitKuanRichCitationSection(visible);
   const { text, blocks } = protocol.extract(section.body);
-  const history = streaming ? null : plain ? source : protocol.extract(
+  const history = streaming ? null : plain ? svelteClean : protocol.extract(
     fullLayout ? normalizeKuanRichHistoryText(input) : visible,
   ).text;
   const links = [...section.links, ...protocol.links().map(({ url, title }) => ({ url, title }))];

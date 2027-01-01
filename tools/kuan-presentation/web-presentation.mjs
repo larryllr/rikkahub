@@ -34,7 +34,7 @@ const tags = new Map(Object.entries({
 const tagNames = [...tags.keys()].join('|');
 export const presentationGrammar = {
   tag: String.raw`(?<!\\)(?:<|&lt;)/?(?:${tagNames})(?=[\s/>&]|$)`,
-  control: /\{@body\b|GenUI\s*\.\s*issueNewTurn|__dil\.jsx[s]?\s*\(/iu.source + '|' + protocolControl,
+  control: /\{@(?:body|const|html|debug|render)\b|\{#(?:if|each|await|key)\b|\{:(?:else|then|catch)\b|\{\/(?:if|each|await|key)\s*\}|GenUI\s*\.\s*issueNewTurn|__dil\.jsx[s]?\s*\(/iu.source + '|' + protocolControl,
   partialTag: /(?<!\\)(?:(?:<|&lt;)\/?([a-z][\w.-]*)?|&lt?)$/iu.source,
   // A closing fence may be longer than its opener; inline spans use equal runs.
   code: /^[ \t]{0,3}(`{3,})(?!`)[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]{0,3}\1`*[ \t]*(?=\r?$)|(?![\s\S]))|^[ \t]{0,3}(~{3,})(?!~)[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]{0,3}\2~*[ \t]*(?=\r?$)|(?![\s\S]))|(?<!`)(`+)(?!`)[^\r\n]*?(?:(?<!`)\3(?!`)|(?=\r?$))/gmu.source,
@@ -874,6 +874,111 @@ export function projectKuanRichLayout(value, presentation, streaming = false) {
 export function mapKuanRichProse(value, transform) {
   const masked = maskCode(String(value || ''), false);
   return masked.restore(transform(masked.masked));
+}
+
+function findMatchingSvelteBlock(source, openEnd, kind) {
+  const pattern = new RegExp(`\\{(#${kind}\\b[^}]*|/${kind}\\s*)\\}`, 'giu');
+  pattern.lastIndex = openEnd;
+  let depth = 1;
+  let hit;
+  while ((hit = pattern.exec(source))) {
+    if (hit[1].startsWith('#')) depth += 1;
+    else {
+      depth -= 1;
+      if (depth === 0) return { closeStart: hit.index, closeEnd: pattern.lastIndex };
+    }
+  }
+  return null;
+}
+
+function splitSvelteElse(inner) {
+  const pattern = /\{(?:#(if|each|await|key)\b[^}]*|\/(if|each|await|key)\s*|:else(?:\s+if\b[^}]*)?)\}/giu;
+  let depth = 0;
+  let cursor = 0;
+  const branches = [];
+  let hit;
+  while ((hit = pattern.exec(inner))) {
+    const token = hit[0];
+    if (token.startsWith('{#')) depth += 1;
+    else if (token.startsWith('{/')) depth = Math.max(0, depth - 1);
+    else if (/^\{:else\b/iu.test(token) && depth === 0) {
+      branches.push(inner.slice(cursor, hit.index));
+      cursor = pattern.lastIndex;
+    }
+  }
+  branches.push(inner.slice(cursor));
+  return branches;
+}
+
+// Safely eliminate leaked Svelte/OpenUI control-flow syntax ({#if}, {:else}, {/if},
+// {#each}, {#await}, {#key}, {@const}/{@html}/{@debug}/{@render}) and orphan submit labels.
+export function stripSvelteTemplates(source, streaming = false) {
+  if (!/\{[#:@/]/u.test(source)) return source;
+  let text = source;
+  // Strip balanced {@const ...}, {@html ...}, {@debug ...}, {@render ...}
+  text = text.replace(/\{@(?:const|html|debug|render)\b[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/giu, '');
+  // Remove dead standalone submit button labels immediately before {#if
+  text = text.replace(/^[ \t]*(?:提交答案|确认答案|查看结果|提交)[ \t]*\r?\n+(?=[ \t]*\{#if\b)/gmu, '');
+
+  const kinds = ['if', 'each', 'await', 'key'];
+  for (const kind of kinds) {
+    const opener = new RegExp(`\\{#${kind}\\b([^}]*)\\}`, 'iu');
+    let guard = 0;
+    while (guard++ < 64) {
+      const m = opener.exec(text);
+      if (!m) break;
+      const openStart = m.index;
+      const openEnd = m.index + m[0].length;
+      const cond = m[1] || '';
+      const close = findMatchingSvelteBlock(text, openEnd, kind);
+      if (!close) {
+        if (streaming) {
+          text = text.slice(0, openStart).trimEnd();
+          break;
+        }
+        text = text.slice(0, openStart) + text.slice(openEnd);
+        continue;
+      }
+      const inner = text.slice(openEnd, close.closeStart);
+      let replacement = '';
+      if (kind === 'if') {
+        const lowerCond = cond.toLowerCase();
+        const lowerInner = inner.toLowerCase();
+        const isQuiz = /checked|submitted|showanswer|answer|selected/u.test(lowerCond) ||
+          /\{#if\s+(?:answer|selected)/u.test(lowerInner);
+        if (isQuiz) {
+          let targetCond = cond;
+          let targetInner = inner.trim();
+          const nested = /\{#if\b([^}]*)\}/iu.exec(targetInner);
+          if (nested && /(?:===|==)/u.test(nested[1])) {
+            const nestedClose = findMatchingSvelteBlock(targetInner, nested.index + nested[0].length, 'if');
+            if (nestedClose) {
+              targetCond = nested[1];
+              targetInner = targetInner.slice(nested.index + nested[0].length, nestedClose.closeStart).trim();
+            }
+          }
+          const branches = splitSvelteElse(targetInner);
+          const ansMatch = /(?:===|==)\s*["']([^"']+)["']/u.exec(targetCond);
+          const ansLabel = ansMatch ? `（参考答案：${ansMatch[1]}）` : '';
+          const good = (branches[0] || '').replace(/\{[#:@/][^}]*\}/gu, '').trim();
+          const bad = (branches[1] || '').replace(/\{[#:@/][^}]*\}/gu, '').trim();
+          const parts = [];
+          if (good) parts.push(`**答案与解析${ansLabel}**\n\n${good}`);
+          if (bad) parts.push(`> 提示：${bad.replace(/\r?\n/gu, ' ')}`);
+          replacement = parts.join('\n\n');
+        } else {
+          replacement = (splitSvelteElse(inner)[0] || '').trim();
+        }
+      } else {
+        replacement = (splitSvelteElse(inner)[0] || '').replace(/\{:[a-z]+\b[^}]*\}/giu, '').trim();
+      }
+      text = text.slice(0, openStart) + replacement + text.slice(close.closeEnd);
+    }
+  }
+  // Remove any leftover orphan directives
+  text = text.replace(/\{(?:\/(?:if|each|await|key)\s*|:else(?:\s+if\b[^}]*)?|:then\b[^}]*|:catch\b[^}]*)\}/giu, '');
+  if (streaming) text = text.replace(/\{[#:@/][^}\r\n]*$/u, '');
+  return text.replace(/\n{3,}/gu, '\n\n');
 }
 
 export function splitKuanRichCitationSection(value) {

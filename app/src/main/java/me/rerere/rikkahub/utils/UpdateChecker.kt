@@ -24,8 +24,16 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -35,6 +43,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
+import me.rerere.rikkahub.data.datastore.Settings as AppSettings
 import me.rerere.rikkahub.data.kuan.KuanApi
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -76,6 +85,22 @@ class UpdateChecker internal constructor(
     @Volatile private var lastCheckedAt = 0L
     @Volatile private var notifiedVersion = 0L
     private var ready: VerifiedUpdate? = null
+
+    fun visibleUpdateState(settings: Flow<AppSettings>): StateFlow<UiState<UpdateInfo>> = settings
+        .map {
+            configured && !it.init &&
+                it.displaySetting.updateCheckDisabledUntilEpochMillis <= System.currentTimeMillis()
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { enabled ->
+            if (enabled) {
+                refresh(automatic = true)
+                updateState
+            } else {
+                flowOf(UiState.Loading)
+            }
+        }
+        .stateIn(scope = appScope, started = SharingStarted.Lazily, initialValue = UiState.Loading)
 
     @Synchronized
     fun refresh(automatic: Boolean = false) {
