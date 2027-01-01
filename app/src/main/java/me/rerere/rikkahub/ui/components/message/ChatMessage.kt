@@ -431,67 +431,7 @@ internal fun MessagePartsBlock(
     val lastContentIndex = (groupedParts.lastOrNull { it !is MessagePartBlock.ThinkingBlock } as? MessagePartBlock.ContentBlock)?.index
     groupedParts.fastForEach { block ->
         when (block) {
-            is MessagePartBlock.ThinkingBlock -> {
-                if (block.steps.isNotEmpty()) {
-                    val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
-                    val firstPendingIndex = block.steps.indexOfFirst { it is ThinkingStep.ToolStep && it.tool.isPending }
-                    val pendingStepCount = if (firstPendingIndex == -1) 0 else block.steps.size - firstPendingIndex
-                    val chainOfThoughtStyle = settings.displaySetting.chainOfThoughtStyle
-                    val isSingleStep = block.steps.size == 1
-                    val collapsedVisibleCount = when (chainOfThoughtStyle) {
-                        ChainOfThoughtStyle.CARD -> maxOf(COLLAPSED_VISIBLE_STEPS, pendingStepCount)
-                        ChainOfThoughtStyle.TEXT -> if (isSingleStep) 1 else pendingStepCount
-                    }
-                    ChainOfThought(
-                        modifier = Modifier.animateContentSize(),
-                        steps = block.steps,
-                        collapsedVisibleCount = collapsedVisibleCount,
-                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
-                        style = chainOfThoughtStyle,
-                        collapsedSummary = if (isSingleStep) {
-                            null
-                        } else {
-                            { ThinkingStepsSummary(steps = block.steps, loading = loading, assistant = assistant) }
-                        },
-                        cardColors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                        ),
-                    ) { step ->
-                        when (step) {
-                            is ThinkingStep.ReasoningStep -> {
-                                key(step.reasoning.createdAt) {
-                                    ChatMessageReasoningStep(
-                                        reasoning = step.reasoning,
-                                        model = model,
-                                        assistant = assistant,
-                                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
-                                    )
-                                }
-                            }
-
-                            is ThinkingStep.ToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
-                                    ChatMessageToolStep(
-                                        tool = step.tool,
-                                        loading = loading && !step.tool.isExecuted,
-                                        assistant = assistant,
-                                        onToolApproval = onToolApproval,
-                                        onToolAnswer = onToolAnswer,
-                                    )
-                                }
-                            }
-
-                            is ThinkingStep.ServerToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
-                                    ChatMessageServerToolStep(tool = step.tool)
-                                }
-                            }
-
-                            is ThinkingStep.NoticeStep -> ChatMessageNoticeStep(notice = step.notice)
-                        }
-                    }
-                }
-            }
+            is MessagePartBlock.ThinkingBlock -> Unit
 
             is MessagePartBlock.ChartBlock -> key(block.index) {
                 val spec = remember(block.tool.input) { ChartSpec.fromJson(block.tool.inputAsJson()) }

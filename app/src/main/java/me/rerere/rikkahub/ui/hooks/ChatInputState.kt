@@ -13,7 +13,6 @@ import kotlin.uuid.Uuid
 
 class ChatInputState {
     val textContent = TextFieldState()
-    val focusRequester = FocusRequester()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
 

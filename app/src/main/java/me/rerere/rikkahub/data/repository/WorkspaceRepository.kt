@@ -120,7 +120,7 @@ class WorkspaceRepository(
             manager.ensureWorkspace(workspace.root)
             populate(workspace)
             currentCoroutineContext().ensureActive()
-            withContext(NonCancellable) { dao.upsert(workspace) }
+            withContext(NonCancellable) { dao.insert(workspace) }
         } catch (failure: Exception) {
             // Only the newly allocated, unpublished workspace belongs to this import.
             if (withContext(NonCancellable) { dao.getById(workspace.id) } == null) manager.deleteWorkspace(workspace.root)

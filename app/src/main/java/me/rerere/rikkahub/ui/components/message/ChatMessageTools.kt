@@ -72,7 +72,6 @@ import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
-import me.rerere.ai.ui.ServerToolStatus
 import kotlinx.serialization.json.JsonNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.hugeicons.stroke.AlertCircle

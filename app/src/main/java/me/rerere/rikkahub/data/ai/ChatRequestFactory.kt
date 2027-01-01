@@ -336,7 +336,7 @@ class ChatRequestFactory(
             addAll(recent.map { it.withKuanQuestionHistory() })
         }.transforms(
             transformers = if (route == null) inputTransformers else inputTransformers.filterNot {
-                it === DocumentAsPromptTransformer || it === OcrTransformer || web && it === TimeReminderTransformer
+                it is DocumentAsPromptTransformer || it === OcrTransformer || web && it === TimeReminderTransformer
             },
             context = context,
             model = turn.model,

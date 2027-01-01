@@ -149,18 +149,22 @@ private fun UsageSheet(
                 text = stringResource(R.string.chat_message_usage_title),
                 style = MaterialTheme.typography.titleMedium,
             )
+            val cacheLabelText = if (!stats.lastUsage.cacheReported || stats.lastUsage.estimated) {
+                stringResource(if (stats.lastUsage.estimated) R.string.kuan_usage_estimate else R.string.kuan_usage_unreported)
+            } else if (stats.lastUsage.promptTokens > 0 && stats.lastUsage.cachedTokens in 0..stats.lastUsage.promptTokens) {
+                "%.1f%%".format(stats.lastUsage.cachedTokens * 100.0 / stats.lastUsage.promptTokens)
+            } else {
+                null
+            }
+            val cacheRowLabel = if (!stats.lastUsage.cacheReported || stats.lastUsage.estimated) {
+                R.string.chat_message_usage_cached
+            } else {
+                R.string.stats_page_cache_hit_rate
+            }
             CardGroup {
                 contextUsageItem(lastUsage = stats.lastUsage, contextLength = contextLength)
-                if (!stats.lastUsage.cacheReported || stats.lastUsage.estimated) {
-                    usageItem(
-                        R.string.chat_message_usage_cached,
-                        stringResource(if (stats.lastUsage.estimated) R.string.kuan_usage_estimate else R.string.kuan_usage_unreported),
-                    )
-                } else if (stats.lastUsage.promptTokens > 0 && stats.lastUsage.cachedTokens in 0..stats.lastUsage.promptTokens) {
-                    usageItem(
-                        R.string.stats_page_cache_hit_rate,
-                        "%.1f%%".format(stats.lastUsage.cachedTokens * 100.0 / stats.lastUsage.promptTokens),
-                    )
+                if (cacheLabelText != null) {
+                    usageItem(cacheRowLabel, cacheLabelText)
                 }
                 val total = stats.total
                 if (stats.steps > 1) {
