@@ -83,7 +83,7 @@ $hashes | Set-Content -Encoding ascii -LiteralPath (Join-Path $release 'SHA256SU
     version = $version
     versionCode = $code
     publishedAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-    changelog = '移除上游内置 Sean AI 并自动清理残留；移除聊天页常驻编程模式提示条，切换或使用 Work 模型时自动绑定工作区开启编程能力；保留官方 RikkaHub 3.5.1 与富文本修复。'
+    changelog = '移除上游内置 Sean AI 并自动清理残留；移除聊天页常驻编程提示条，Work 模型下自动绑定工作区开启编程；修复多图/HEIC 上传触发 upstream error 与无可用账号问题（自动转码并支持并发多选上传）；保留官方 RikkaHub 3.5.1 与富文本修复。'
     source_url = "https://github.com/larryllr/rikkahub/tree/kuanapi-v$version"
     source_commit = $sourceCommit
     downloads = @($downloads)
