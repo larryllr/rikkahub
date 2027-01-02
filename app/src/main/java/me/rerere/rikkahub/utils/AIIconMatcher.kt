@@ -31,7 +31,6 @@ fun computeAIIconByName(name: String): String? {
         PATTERN_NAAPI.containsMatchIn(lowerName) -> "naapi-color.svg"
         PATTERN_STA1N.containsMatchIn(lowerName) -> "sta1n.png"
         PATTERN_XIAOLIHAI.containsMatchIn(lowerName) -> "xiaolihai.png"
-        PATTERN_SEAN_AI.containsMatchIn(lowerName) -> "seanai-color.svg"
         PATTERN_SHATANG.containsMatchIn(lowerName) -> "shatang.png"
         PATTERN_XINXIWANG.containsMatchIn(lowerName) -> "xinxiwang.png"
         PATTERN_OLLAMA.containsMatchIn(lowerName) -> "ollama.svg"
@@ -102,7 +101,6 @@ private val PATTERN_AIHUBMIX = Regex("aihubmix")
 private val PATTERN_NAAPI = Regex("naapi|钠api|鈉api")
 private val PATTERN_STA1N = Regex("sta1n")
 private val PATTERN_XIAOLIHAI = Regex("小力孩|ygxnhzy")
-private val PATTERN_SEAN_AI = Regex("\\bsean\\s*ai|seanaiai|入梦")
 private val PATTERN_SHATANG = Regex("砂糖酒馆|ota1245")
 private val PATTERN_XINXIWANG = Regex("新希望|xinxiwang")
 private val PATTERN_OLLAMA = Regex("ollama")
