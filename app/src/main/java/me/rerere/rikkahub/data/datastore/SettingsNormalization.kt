@@ -2,6 +2,12 @@ package me.rerere.rikkahub.data.datastore
 
 import me.rerere.ai.provider.ChatGPTRegistration
 import me.rerere.ai.provider.ProviderSetting
+import kotlin.uuid.Uuid
+
+// 已移除的上游内置试用提供商（Sean AI），升级后自动从本机设置中清理
+private val REMOVED_BUILT_IN_PROVIDER_IDS = setOf(
+    Uuid.parse("d8a0f36a-4b57-4d6d-9952-cf63bd2fc4e7"),
+)
 
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
@@ -39,6 +45,7 @@ private fun Settings.mapChatGPTProviders(transform: (ProviderSetting.ChatGPT) ->
 // 补齐缺失的内置提供商/助手/TTS，内置提供商和推荐提供商的描述信息始终以代码里的为准
 internal fun Settings.withBuiltInDefaults(): Settings {
     var providers = this.providers.ifEmpty { DEFAULT_PROVIDERS }.toMutableList()
+    providers.removeAll { it.id in REMOVED_BUILT_IN_PROVIDER_IDS }
     DEFAULT_PROVIDERS.forEach { defaultProvider ->
         if (providers.none { it.id == defaultProvider.id }) {
             providers.add(defaultProvider.copyProvider())
