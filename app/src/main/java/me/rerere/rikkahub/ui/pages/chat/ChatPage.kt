@@ -415,6 +415,19 @@ private fun ChatPageContent(
         }
     }
 
+    // Work 模型自动静默绑定本地工作区，不展示常驻提示条
+    LaunchedEffect(imageRoute?.lane, conversation.id) {
+        if (imageRoute?.lane == KuanLane.WORK && assistant.workspaceId == null) {
+            val ws = runCatching {
+                workspaceRepository.listFlow().first().firstOrNull()
+                    ?: workspaceRepository.create("Codex 工作区")
+            }.getOrNull()
+            if (ws != null) {
+                vm.updateAssistant(assistant.copy(workspaceId = Uuid.parse(ws.id)))
+            }
+        }
+    }
+
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
 
     BackHandler(previewMode) {
@@ -471,68 +484,7 @@ private fun ChatPageContent(
                         onDismiss = { showBackgroundTasks = false },
                     )
                 }
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (imageRoute != null && (imageRoute.lane == KuanLane.WEB || assistant.workspaceId == null)) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (imageRoute.lane == KuanLane.WEB) {
-                                        "当前为网页 GPT，切至 Work 可开启本地文件与终端"
-                                    } else {
-                                        "绑定本地工作区后，一句话即可写代码与执行命令"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val workModel = if (imageRoute.lane == KuanLane.WEB) {
-                                                setting.providers
-                                                    .filter { it.kuanRoute()?.let { r -> r.groupId == imageRoute.groupId && r.lane == KuanLane.WORK } == true }
-                                                    .flatMap { it.models }
-                                                    .firstOrNull { it.type == me.rerere.ai.provider.ModelType.CHAT }
-                                            } else {
-                                                null
-                                            }
-                                            if (imageRoute.lane == KuanLane.WEB && workModel == null) {
-                                                toaster.show("当前分组暂无 Work 模型，请切换分组", type = ToastType.Error)
-                                                return@launch
-                                            }
-                                            workModel?.let(vm::setChatModel)
-                                            if (assistant.workspaceId == null) {
-                                                val ws = runCatching {
-                                                    workspaceRepository.listFlow().first().firstOrNull()
-                                                        ?: workspaceRepository.create("Codex 工作区")
-                                                }.getOrNull()
-                                                if (ws != null) {
-                                                    vm.updateAssistant(assistant.copy(workspaceId = Uuid.parse(ws.id)))
-                                                }
-                                            }
-                                            toaster.show("已开启 Codex 编程模式（Work + 工作区）", type = ToastType.Success)
-                                        }
-                                    },
-                                ) {
-                                    Text("Codex 编程")
-                                }
-                            }
-                        }
-                    }
-                    ChatInput(
+                ChatInput(
                     onStartVoiceMode = onStartVoiceMode,
                     voiceState = voiceState,
                     onStopVoiceMode = vm.voiceSession::stop,
@@ -587,7 +539,6 @@ private fun ChatPageContent(
                         showFilesSheet = true
                     },
                 )
-                }
             },
             containerColor = Color.Transparent,
         ) { innerPadding ->
